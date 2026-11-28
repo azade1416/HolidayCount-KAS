@@ -212,7 +212,7 @@ export async function getApprovedHolidayRequests(): Promise<MockRequest[]> {
 export async function getRequests(): Promise<AccountantRequest[]> {
     const [requests, names] = await Promise.all([responseData<ApiRequest[]>(api.leaveRequestsPendingList()), usersById()]);
     return requests.map(item => ({
-        id: item.id, employee: names.get(item.userId) ?? "Employee",
+        id: item.id, employeeId: item.userId, employee: names.get(item.userId) ?? "Employee",
         dates: `${item.startDate} – ${item.endDate}`,
         requestedHours: item.requestedHours,
         status: enumName(item.status, ["Pending", "Approved", "Rejected", "Cancelled"]),
