@@ -170,7 +170,7 @@ function Employee() {
     return (
         <div className="employee-page">
             <div className="employee-header">
-                {user?.name}　Employee
+                <h1>{user?.name}</h1>
                 <button onClick={() => announcementsDialog.current?.showModal()}>
                     View announcement
                 </button>
