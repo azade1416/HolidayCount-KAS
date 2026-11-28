@@ -143,7 +143,10 @@ export default function Admin() {
             </div>
 
             <dialog ref={announcementsDialog} className="admin-settings-dialog" aria-labelledby="admin-announcements-title">
-                <h2 id="admin-announcements-title">Announcements</h2>
+                <div className="dialog-heading">
+                    <h2 id="admin-announcements-title">Announcements</h2>
+                    <button type="button" className="admin-button" onClick={() => announcementsDialog.current?.close()}>Close</button>
+                </div>
                 <textarea
                     value={message}
                     onChange={e => setMessage(e.target.value)}
@@ -160,7 +163,6 @@ export default function Admin() {
                         <small>{a.date}</small>
                     </div>
                 ))}
-                <button type="button" className="admin-button" onClick={() => announcementsDialog.current?.close()}>Close</button>
             </dialog>
             <dialog ref={publicHolidaysDialog} className="admin-settings-dialog public-holidays-dialog"
                     aria-labelledby="admin-public-holidays-title">
@@ -208,7 +210,10 @@ export default function Admin() {
             {history && (
                 <div className="modal-overlay">
                     <div className="modal">
-                        <h3>{history.user.name} – Working Schedule History</h3>
+                        <div className="dialog-heading">
+                            <h3>{history.user.name} - Working Schedule History</h3>
+                            <button className="admin-button" onClick={() => setHistory(undefined)}>Close</button>
+                        </div>
                         <table className="table">
                             <thead><tr><th>Working Schedule (Time)</th><th>Working Schedule (Date)</th></tr></thead>
                             <tbody>
@@ -221,9 +226,6 @@ export default function Admin() {
                             </tbody>
                         </table>
                         {!history.changes.length && <p>No working schedule history available.</p>}
-                        <div className="modal-buttons">
-                            <button className="admin-button" onClick={() => setHistory(undefined)}>Close</button>
-                        </div>
                     </div>
                 </div>
             )}

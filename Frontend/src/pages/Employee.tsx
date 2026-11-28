@@ -267,7 +267,10 @@ function Employee() {
             </div>
 
             <dialog ref={announcementsDialog} className="employee-announcements-dialog" aria-labelledby="announcements-title">
-                <h3 id="announcements-title">Announcements</h3>
+                <div className="dialog-heading">
+                    <h3 id="announcements-title">Announcements</h3>
+                    <button onClick={() => announcementsDialog.current?.close()}>Close</button>
+                </div>
                 {announcementsError && <p role="alert">Could not load announcements.</p>}
                 {announcements?.length === 0 && <p>No announcements yet.</p>}
                 {!!announcements?.length && (
@@ -275,7 +278,6 @@ function Employee() {
                         {announcements.map(a => <p key={a.id}>{a.date} · {a.message}</p>)}
                     </div>
                 )}
-                <button onClick={() => announcementsDialog.current?.close()}>Close</button>
             </dialog>
 
             <div className="employee-card calendar-card">
