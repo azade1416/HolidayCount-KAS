@@ -68,10 +68,10 @@ We used both TDD and test-last (TL). For security we used TDD: we first wrote te
 
 ## GitHub Project board (Halfway and at the end)
 
-![GitHub Project board.png](../../Users/Azade/Desktop/GitHub%20Project%20board.png)
+![GitHub Project board.png](docs/images/project-board-halfway.png)
 
 
-![GitHub Project board 2.png](../../Users/Azade/Desktop/GitHub%20Project%20board%202.png)
+![GitHub Project board 2.png](docs/images/project-board-final.png)
 
 ## Sustainability – Lighthouse Before and After
 
