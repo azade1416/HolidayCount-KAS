@@ -84,7 +84,7 @@ function Accountant() {
     const shiftMonth = (d: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + d, 1));
 
     const requestRows = requests.map(r => {
-        const user = users.find(u => u.name === r.employee);
+        const user = users.find(u => u.id === r.employeeId);
         return {
             key: r.id,
             cells: [
