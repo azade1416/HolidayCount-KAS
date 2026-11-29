@@ -123,6 +123,6 @@ I used Claude to check the state of the project and to brainstorm the simplest w
 For security, Claude helped me choose which attacks to test on our API: no token or a fake token, the wrong role, opening another employee’s data by changing the id in the URL, and harmful input. For the deployment, it helped me plan the setup with Fly.io and Neon and how to keep the secrets out of git.
 I also used it to plan how much time each issue needed, so we could share the work well in the team and keep a good pace.
 
-## You must disclose if AI was used for generating text.
+## AI-Generated Text
 
 AI was used to improve some concepts and wording and to correct grammar. When we write the text, we know the idea, but in some cases, AI helps us explain it more clearly and express it in a more advanced way.
