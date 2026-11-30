@@ -96,7 +96,7 @@ If we had more time, we would focus on improving the layout and making the user 
 
 ## **AI-Generated Files**
 
-During development, we used GPT, Codex, Copilot, and Claude as supporting tools in Backend, Backend.Tests, and Frontend for inspiration, code suggestions, design, testing, and simplifying and modifying code. These tools helped us explore different approaches and provided initial drafts, which we reviewed and adapted manually to fit our code structure and project requirements. The final decisions remained the responsibility of the group.
+During development, we used GPT, Codex, Copilot, and Claude as supporting tools in Backend, Backend.Tests, Frontend, e2e, and .github/workflows for inspiration, code suggestions, design, testing, and simplifying and modifying code. These tools helped us explore different approaches and provided initial drafts, which we reviewed and adapted manually to fit our code structure and project requirements. The final decisions remained the responsibility of the group.
 
 ## **AI-Assisted Feedback**
 
