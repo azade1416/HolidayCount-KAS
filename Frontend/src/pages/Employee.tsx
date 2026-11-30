@@ -3,14 +3,14 @@ import { useNavigate } from "react-router-dom";
 import {
     getCurrentUser, getHolidayAccounts, getEmployeeRequestHistory,
     getApprovedHolidayRequests, getEmployees, createHolidayRequest,
-    createCancellationRequest, getFutureBalance, createTransferRequest, logout, CALENDAR_WEEKDAYS,
+    createCancellationRequest, getFutureBalance, createTransferRequest, logout, WORKDAYS,
     getAnnouncements, type FutureBalance
 } from "../holidayApi";
 import type { Announcement, PublicUser } from "../admin";
 import type { MockHolidayAccount, MockRequest, WeeklySchedule, Employee as EmployeeType } from "../employee";
-import HolidayCalendar from "./HolidayCalendar";
+import { holidayBalanceCells, holidayBalanceColumns } from "../employee";
+import HolidayCalendar, { MonthNavigation } from "./HolidayCalendar";
 
-const weekdays = CALENDAR_WEEKDAYS.slice(0, 5); // Monday–Friday
 const emptyForm = { accountId: "", startDate: "", endDate: "", cancellationId: "", futureDate: "", transferAccountId: "", transferHours: "" };
 
 function Row({ title, onSubmit, children }: {
@@ -164,13 +164,10 @@ function Employee() {
         return h ? `${h.from} – ${h.to}` : "—";
     };
 
-    const goToMonth = (offset: number) =>
-        setMonth(new Date(month.getFullYear(), month.getMonth() + offset, 1));
-
     return (
         <div className="employee-page">
             <div className="employee-header">
-                {user?.name}　Employee
+                <h1>{user?.name}</h1>
                 <button onClick={() => announcementsDialog.current?.showModal()}>
                     View announcement
                 </button>
@@ -248,11 +245,8 @@ function Employee() {
                 <div className="employee-card employee-row">
                     <div className="employee-table-slot">
                         <Table
-                            heads={["Holiday account", "Accrued holiday", "Used holiday", "Total holiday left", "Eligible date"]}
-                            rows={accounts.map(a => [
-                                a.name, `${a.accrued.hours} hours`, `${a.used.hours} hours`,
-                                `${a.remaining.hours} hours`, a.eligibleDate || "-"
-                            ])}
+                            heads={holidayBalanceColumns}
+                            rows={accounts.map(account => holidayBalanceCells(account, "-"))}
                             empty="No holiday accounts available."
                         />
                     </div>
@@ -261,13 +255,16 @@ function Employee() {
                         <p className="employee-muted">Your current weekly working hours.</p>
                     </div>
                     <div className="employee-table-slot">
-                        <Table heads={weekdays.map(day => day.slice(0, 3))} rows={[weekdays.map(workingHours)]} />
+                        <Table heads={WORKDAYS.map(day => day.slice(0, 3))} rows={[WORKDAYS.map(workingHours)]} />
                     </div>
                 </div>
             </div>
 
             <dialog ref={announcementsDialog} className="employee-announcements-dialog" aria-labelledby="announcements-title">
-                <h3 id="announcements-title">Announcements</h3>
+                <div className="dialog-heading">
+                    <h3 id="announcements-title">Announcements</h3>
+                    <button onClick={() => announcementsDialog.current?.close()}>Close</button>
+                </div>
                 {announcementsError && <p role="alert">Could not load announcements.</p>}
                 {announcements?.length === 0 && <p>No announcements yet.</p>}
                 {!!announcements?.length && (
@@ -275,16 +272,13 @@ function Employee() {
                         {announcements.map(a => <p key={a.id}>{a.date} · {a.message}</p>)}
                     </div>
                 )}
-                <button onClick={() => announcementsDialog.current?.close()}>Close</button>
             </dialog>
 
             <div className="employee-card calendar-card">
                 <div className="calendar-heading">
                     <h3>Holiday calendar</h3>
                     <div>
-                        <button onClick={() => goToMonth(-1)}>‹</button>
-                        {month.toLocaleDateString("en", { month: "long", year: "numeric" })}
-                        <button onClick={() => goToMonth(1)}>›</button>
+                        <MonthNavigation month={month} onChange={setMonth} />
                     </div>
                 </div>
                 <HolidayCalendar month={month} employees={employees} approved={approved} />

@@ -10,8 +10,11 @@ import type { ScheduleChange, WeeklySchedule } from "../employee";
 import CreateEmployee from "./CreateEmployee";
 import Presets from "./Presets";
 
-const formatSchedule = (s?: WeeklySchedule) =>
-    s ? WORKDAYS.map(d => `${d}: ${s[d].from}–${s[d].to}`).join("\n") : "Not set";
+const formatSchedule = (schedule?: Partial<WeeklySchedule>) =>
+    WORKDAYS.flatMap(day => {
+        const times = schedule?.[day];
+        return times ? [`${day}: ${times.from}-${times.to}`] : [];
+    }).join("\n") || "Not set";
 
 const headers = ["Name", "Email", "Role", "Actions", "Working Schedule", "Working Schedule History"];
 const emptyHoliday = { id: "", name: "", date: "", isCompanySpecific: false };
@@ -143,7 +146,10 @@ export default function Admin() {
             </div>
 
             <dialog ref={announcementsDialog} className="admin-settings-dialog" aria-labelledby="admin-announcements-title">
-                <h2 id="admin-announcements-title">Announcements</h2>
+                <div className="dialog-heading">
+                    <h2 id="admin-announcements-title">Announcements</h2>
+                    <button type="button" className="admin-button" onClick={() => announcementsDialog.current?.close()}>Close</button>
+                </div>
                 <textarea
                     value={message}
                     onChange={e => setMessage(e.target.value)}
@@ -160,7 +166,6 @@ export default function Admin() {
                         <small>{a.date}</small>
                     </div>
                 ))}
-                <button type="button" className="admin-button" onClick={() => announcementsDialog.current?.close()}>Close</button>
             </dialog>
             <dialog ref={publicHolidaysDialog} className="admin-settings-dialog public-holidays-dialog"
                     aria-labelledby="admin-public-holidays-title">
@@ -208,22 +213,22 @@ export default function Admin() {
             {history && (
                 <div className="modal-overlay">
                     <div className="modal">
-                        <h3>{history.user.name} – Working Schedule History</h3>
+                        <div className="dialog-heading">
+                            <h3>{history.user.name} - Working Schedule History</h3>
+                            <button className="admin-button" onClick={() => setHistory(undefined)}>Close</button>
+                        </div>
                         <table className="table">
-                            <thead><tr><th>Working Schedule (Time)</th><th>Working Schedule (Date)</th></tr></thead>
+                            <thead><tr><th>Previous Working Schedule</th><th>Replaced On</th></tr></thead>
                             <tbody>
-                            {[...history.changes].reverse().map(c => (
+                            {history.changes.map(c => (
                                 <tr key={c.id}>
-                                    <td><pre className="schedule-text">{formatSchedule(c.newSchedule)}</pre></td>
+                                    <td><pre className="schedule-text">{formatSchedule(c.previousSchedule)}</pre></td>
                                     <td>{c.date}</td>
                                 </tr>
                             ))}
                             </tbody>
                         </table>
                         {!history.changes.length && <p>No working schedule history available.</p>}
-                        <div className="modal-buttons">
-                            <button className="admin-button" onClick={() => setHistory(undefined)}>Close</button>
-                        </div>
                     </div>
                 </div>
             )}

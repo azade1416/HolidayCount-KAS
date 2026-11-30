@@ -5,20 +5,6 @@ export interface Employee {
     role: string;
 }
 
-export interface HolidayBalance {
-    hours: number;
-    days: number;
-}
-
-export interface HolidayAccount {
-    id: string;
-    name: string;
-    accrued: HolidayBalance;
-    used: HolidayBalance;
-    remaining: HolidayBalance;
-    eligibleDate: string;
-}
-
 export interface HolidayRequest {
     id: string;
     account: string;
@@ -48,8 +34,7 @@ export type WeeklySchedule = Record<Weekday, DailySchedule>;
 export interface ScheduleChange {
     id: string;
     date: string;
-    previousSchedule: WeeklySchedule;
-    newSchedule: WeeklySchedule;
+    previousSchedule: Partial<WeeklySchedule>;
 }
 
 export interface MockHolidayBalance {
@@ -64,6 +49,13 @@ export interface MockHolidayAccount {
     used: MockHolidayBalance;
     remaining: MockHolidayBalance;
     eligibleDate: string;
+}
+
+export const holidayBalanceColumns = ["Holiday account", "Accrued holiday", "Used holiday", "Total holiday left", "Eligible date"];
+
+export function holidayBalanceCells(account: MockHolidayAccount, missingDate: string) {
+    return [account.name, `${account.accrued.hours} hours`, `${account.used.hours} hours`,
+        `${account.remaining.hours} hours`, account.eligibleDate || missingDate];
 }
 
 export interface MockRequest extends HolidayRequest {

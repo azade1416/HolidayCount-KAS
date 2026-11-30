@@ -76,13 +76,7 @@ function toMockRequest(value: ApiRequest, userName = "Employee"): MockRequest {
     };
 }
 
-async function usersById(): Promise<Map<string, string>> {
-    const employees = await getEmployees();
-    return new Map(employees.map(employee => [employee.id, employee.name]));
-}
-
 export const WORKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"] as const;
-export const CALENDAR_WEEKDAYS = [...WORKDAYS, "Saturday", "Sunday"] as const;
 export const EMPLOYMENT_TYPES = ["Full-time employee", "Part-time employee"] as const;
 export const DEFAULT_EMPLOYMENT_TYPE = EMPLOYMENT_TYPES[0];
 
@@ -167,12 +161,25 @@ export async function getEmployeeSchedule(id: string): Promise<WeeklySchedule | 
 }
 
 export async function getScheduleHistory(id: string): Promise<ScheduleChange[]> {
-    const changes = await responseData<Array<{ id: string; effectiveFrom: string; newScheduleJson: string }>>(api.employeesScheduleHistoryList(id));
-    return changes.map(change => ({
-        id: change.id, date: change.effectiveFrom,
-        previousSchedule: createDefaultSchedule(),
-        newSchedule: JSON.parse(change.newScheduleJson) as WeeklySchedule
-    }));
+    const changes = await responseData<Array<{
+        id: string;
+        effectiveFrom: string;
+        previousScheduleJson: string | null;
+    }>>(api.employeesScheduleHistoryList(id));
+
+    return changes.map(change => {
+        // Backend day numbers start at Sunday (0).
+        const previous = JSON.parse(change.previousScheduleJson ?? "[]") as
+            Array<{ day: number; from: string; to: string }>;
+        const previousSchedule: Partial<WeeklySchedule> = {};
+
+        WORKDAYS.forEach((day, index) => {
+            const oldDay = previous.find(entry => entry.day === index + 1);
+            if (oldDay) previousSchedule[day] = { from: oldDay.from, to: oldDay.to };
+        });
+
+        return { id: change.id, date: change.effectiveFrom, previousSchedule };
+    });
 }
 
 export async function getHolidayAccounts(employeeId: string): Promise<MockHolidayAccount[]> {
@@ -205,14 +212,13 @@ export async function getEmployeeRequestHistory(): Promise<MockRequest[]> {
 
 export async function getApprovedHolidayRequests(): Promise<MockRequest[]> {
     const requests = await responseData<ApiRequest[]>(api.leaveRequestsApprovedHolidaysList());
-    const names = await usersById();
-    return requests.map(item => toMockRequest(item, names.get(item.userId) ?? "Employee"));
+    return requests.map(item => toMockRequest(item));
 }
 
-export async function getRequests(): Promise<AccountantRequest[]> {
-    const [requests, names] = await Promise.all([responseData<ApiRequest[]>(api.leaveRequestsPendingList()), usersById()]);
+export async function getRequests(employeeNames: Promise<Map<string, string>>): Promise<AccountantRequest[]> {
+    const [requests, names] = await Promise.all([responseData<ApiRequest[]>(api.leaveRequestsPendingList()), employeeNames]);
     return requests.map(item => ({
-        id: item.id, employee: names.get(item.userId) ?? "Employee",
+        id: item.id, employeeId: item.userId, employee: names.get(item.userId) ?? "Employee",
         dates: `${item.startDate} – ${item.endDate}`,
         requestedHours: item.requestedHours,
         status: enumName(item.status, ["Pending", "Approved", "Rejected", "Cancelled"]),
@@ -221,8 +227,8 @@ export async function getRequests(): Promise<AccountantRequest[]> {
     }));
 }
 
-export async function getRequestHistory(): Promise<MockRequest[]> {
-    const [requests, names] = await Promise.all([responseData<ApiRequest[]>(api.leaveRequestsHistoryList()), usersById()]);
+export async function getRequestHistory(employeeNames: Promise<Map<string, string>>): Promise<MockRequest[]> {
+    const [requests, names] = await Promise.all([responseData<ApiRequest[]>(api.leaveRequestsHistoryList()), employeeNames]);
     return requests.map(item => toMockRequest(item, names.get(item.userId) ?? "Employee"));
 }
 

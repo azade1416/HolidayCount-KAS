@@ -3,6 +3,20 @@ import type { Employee, MockRequest } from "../employee";
 
 type Props = { month: Date; employees: Employee[]; approved: MockRequest[] };
 
+export function MonthNavigation({ month, onChange, bold }: {
+    month: Date; onChange: (month: Date) => void; bold?: boolean;
+}) {
+    const shift = (offset: number) =>
+        onChange(new Date(month.getFullYear(), month.getMonth() + offset, 1));
+    const label = month.toLocaleDateString("en", { month: "long", year: "numeric" });
+
+    return <>
+        <button onClick={() => shift(-1)}>‹</button>
+        {bold ? <strong>{label}</strong> : label}
+        <button onClick={() => shift(1)}>›</button>
+    </>;
+}
+
 function HolidayCalendar({ month, employees, approved }: Props) {
     const year = month.getFullYear();
     const m = month.getMonth();
