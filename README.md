@@ -77,8 +77,11 @@ We used both TDD and test-last (TL). For security we used TDD: we first wrote te
 
 Before: SEO was 82. The site had no real robots.txt file, the page had no description for search engines, and the browser could not save the JavaScript and CSS files for the next visit.
 
+![before.png](docs/images/lighthouse-before.png)
+
 After: SEO is 100, and the page fills in faster (Speed Index from 2.3 s to 0.9 s). We added a robots.txt file and a page description, compressed the files, and let the browser keep the JavaScript and CSS files for a year. This way each visit downloads less data.
 
+![after.png](docs/images/lighthouse-after.png)
 
 ## Further Work
 
@@ -93,7 +96,7 @@ If we had more time, we would focus on improving the layout and making the user 
 
 ## **AI-Generated Files**
 
-We used AI throughout the project, including frontend development, backend development, and testing, to generate, modify, simplify, and fix code. AI was also used to identify errors and suggest solutions.
+During development, we used GPT, Codex, Copilot, and Claude as supporting tools in Backend, Backend.Tests, and Frontend for inspiration, code suggestions, design, testing, and simplifying and modifying code. These tools helped us explore different approaches and provided initial drafts, which we reviewed and adapted manually to fit our code structure and project requirements. The final decisions remained the responsibility of the group.
 
 ## **AI-Assisted Feedback**
 
