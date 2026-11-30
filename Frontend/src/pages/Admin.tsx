@@ -10,8 +10,11 @@ import type { ScheduleChange, WeeklySchedule } from "../employee";
 import CreateEmployee from "./CreateEmployee";
 import Presets from "./Presets";
 
-const formatSchedule = (s?: WeeklySchedule) =>
-    s ? WORKDAYS.map(d => `${d}: ${s[d].from}–${s[d].to}`).join("\n") : "Not set";
+const formatSchedule = (schedule?: Partial<WeeklySchedule>) =>
+    WORKDAYS.flatMap(day => {
+        const times = schedule?.[day];
+        return times ? [`${day}: ${times.from}-${times.to}`] : [];
+    }).join("\n") || "Not set";
 
 const headers = ["Name", "Email", "Role", "Actions", "Working Schedule", "Working Schedule History"];
 const emptyHoliday = { id: "", name: "", date: "", isCompanySpecific: false };
@@ -215,11 +218,11 @@ export default function Admin() {
                             <button className="admin-button" onClick={() => setHistory(undefined)}>Close</button>
                         </div>
                         <table className="table">
-                            <thead><tr><th>Working Schedule (Time)</th><th>Working Schedule (Date)</th></tr></thead>
+                            <thead><tr><th>Previous Working Schedule</th><th>Replaced On</th></tr></thead>
                             <tbody>
-                            {[...history.changes].reverse().map(c => (
+                            {history.changes.map(c => (
                                 <tr key={c.id}>
-                                    <td><pre className="schedule-text">{formatSchedule(c.newSchedule)}</pre></td>
+                                    <td><pre className="schedule-text">{formatSchedule(c.previousSchedule)}</pre></td>
                                     <td>{c.date}</td>
                                 </tr>
                             ))}

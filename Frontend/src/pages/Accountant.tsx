@@ -8,7 +8,8 @@ import {
 import type { AccountantRequest } from "../accountant";
 import type { MockRequest, MockHolidayAccount, Employee } from "../employee";
 import type { PublicUser } from "../admin";
-import HolidayCalendar from "./HolidayCalendar";
+import { holidayBalanceCells, holidayBalanceColumns } from "../employee";
+import HolidayCalendar, { MonthNavigation } from "./HolidayCalendar";
 
 const typeLabel = (type: string) => {
     if (type === "Transfer") return "Transfer holiday";
@@ -60,7 +61,9 @@ function Accountant() {
     const navigate = useNavigate();
 
     useEffect(() => {
-        Promise.all([getRequests(), getRequestHistory(), getUsers(), getApprovedHolidayRequests(), getEmployees()])
+        const staff = getEmployees();
+        const employeeNames = staff.then(list => new Map(list.map(employee => [employee.id, employee.name])));
+        Promise.all([getRequests(employeeNames), getRequestHistory(employeeNames), getUsers(), getApprovedHolidayRequests(), staff])
             .then(([pending, completed, allUsers, holidays, staff]) => {
                 setRequests(pending); setHistory(completed); setUsers(allUsers);
                 setApproved(holidays); setEmployees(staff);
@@ -80,8 +83,6 @@ function Accountant() {
             alert(error instanceof Error ? error.message : "Could not update request.");
         }
     }
-
-    const shiftMonth = (d: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + d, 1));
 
     const requestRows = requests.map(r => {
         const user = users.find(u => u.id === r.employeeId);
@@ -109,8 +110,7 @@ function Accountant() {
 
     const accountRows = accounts.map(a => ({
         key: a.id,
-        cells: [a.name, `${a.accrued.hours} hours`, `${a.used.hours} hours`,
-            `${a.remaining.hours} hours`, a.eligibleDate || "—"]
+        cells: holidayBalanceCells(a, "—")
     }));
 
     return (
@@ -138,9 +138,7 @@ function Accountant() {
             {showCalendar && (
                 <Dialog title="Employees Holiday Calendar" onClose={() => setShowCalendar(false)}>
                     <div className="calendar-controls">
-                        <button onClick={() => shiftMonth(-1)}>‹</button>
-                        <strong>{month.toLocaleDateString("en", { month: "long", year: "numeric" })}</strong>
-                        <button onClick={() => shiftMonth(1)}>›</button>
+                        <MonthNavigation month={month} onChange={setMonth} bold />
                     </div>
                     <HolidayCalendar month={month} employees={employees} approved={approved} />
                 </Dialog>
@@ -151,7 +149,7 @@ function Accountant() {
                         onClose={() => setSelected(null)} className="balance-dialog">
                     <div className="calendar-scroll">
                         <Table tableClass="accountant-table" cellClass="accountant-cell" rows={accountRows}
-                               head={["Holiday account", "Accrued holiday", "Used holiday", "Total holiday left", "Eligible date"]}
+                               head={holidayBalanceColumns}
                                empty="No holiday accounts found." />
                     </div>
                 </Dialog>
