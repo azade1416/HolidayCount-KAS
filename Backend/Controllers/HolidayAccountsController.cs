@@ -1,3 +1,4 @@
+using System.Globalization;
 using Backend.Data;
 using Backend.Models;
 using Backend.Services;
@@ -61,7 +62,11 @@ public class HolidayAccountsController : ControllerBase
 
         var schedule = entries.ToDictionary(
             x => x.DayOfWeek.ToString(),
-            x => new { from = x.StartTime.ToString("HH:mm"), to = x.EndTime.ToString("HH:mm") });
+            x => new
+            {
+                from = x.StartTime.ToString("HH:mm", CultureInfo.InvariantCulture),
+                to = x.EndTime.ToString("HH:mm", CultureInfo.InvariantCulture)
+            });
         return Ok(schedule);
     }
 

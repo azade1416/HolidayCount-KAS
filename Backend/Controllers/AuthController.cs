@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Globalization;
 using Backend.Data;
 using Backend.DTOs;
 using Backend.Models;
@@ -250,47 +251,84 @@ public class AuthController : ControllerBase
     private async Task ReplaceScheduleAsync(User user, Dictionary<DayOfWeek, DailyScheduleDto> schedule, Guid changedBy)
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var oldEntries = await _context.WorkScheduleEntries
-            .Where(x => x.UserId == user.Id && (x.EffectiveTo == null || x.EffectiveTo >= today))
-            .ToListAsync();
-        var previousJson = System.Text.Json.JsonSerializer.Serialize(oldEntries.Select(x => new
-        {
-            day = x.DayOfWeek,
-            from = x.StartTime.ToString("HH:mm"),
-            to = x.EndTime.ToString("HH:mm")
-        }));
-
-        foreach (var entry in oldEntries)
-        {
-            entry.EffectiveTo = today.AddDays(-1);
-            await _context.UpdateAsync(entry);
-        }
-
+        var parsedSchedule = new Dictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)>();
         foreach (var item in schedule)
         {
             if (!TimeOnly.TryParse(item.Value.From, out var start)
                 || !TimeOnly.TryParse(item.Value.To, out var end)
                 || start >= end)
                 throw new ArgumentException("Invalid working schedule.");
-
-            await _context.InsertAsync(new WorkScheduleEntry
-            {
-                Id = Guid.NewGuid(),
-                UserId = user.Id,
-                DayOfWeek = item.Key,
-                StartTime = start,
-                EndTime = end,
-                EffectiveFrom = today
-            });
+            parsedSchedule[item.Key] = (start, end);
         }
 
-        await _context.InsertAsync(new ScheduleChange
+        await using var transaction = await _context.BeginTransactionAsync();
+        var oldEntries = await _context.WorkScheduleEntries
+            .Where(x => x.UserId == user.Id && (x.EffectiveTo == null || x.EffectiveTo >= today))
+            .ToListAsync();
+        var previousJson = System.Text.Json.JsonSerializer.Serialize(oldEntries.Select(x => new
         {
-            UserId = user.Id,
-            EffectiveFrom = today,
-            PreviousScheduleJson = previousJson,
-            NewScheduleJson = System.Text.Json.JsonSerializer.Serialize(schedule),
-            CreatedByUserId = changedBy
-        });
+            day = x.DayOfWeek,
+            from = x.StartTime.ToString("HH:mm", CultureInfo.InvariantCulture),
+            to = x.EndTime.ToString("HH:mm", CultureInfo.InvariantCulture)
+        }));
+        var sameDayChange = await _context.ScheduleChanges
+            .Where(x => x.UserId == user.Id && x.EffectiveFrom == today)
+            .OrderByDescending(x => x.CreatedAtUtc)
+            .FirstOrDefaultAsync();
+
+        foreach (var entry in oldEntries.Where(x => x.EffectiveFrom < today))
+        {
+            entry.EffectiveTo = today.AddDays(-1);
+            await _context.UpdateAsync(entry);
+        }
+
+        var sameDayEntries = oldEntries.Where(x => x.EffectiveFrom == today).ToDictionary(x => x.DayOfWeek);
+        foreach (var entry in sameDayEntries.Values.Where(x => !parsedSchedule.ContainsKey(x.DayOfWeek)))
+            await _context.DeleteAsync(entry);
+
+        foreach (var item in parsedSchedule)
+        {
+            if (sameDayEntries.TryGetValue(item.Key, out var existingEntry))
+            {
+                existingEntry.StartTime = item.Value.Start;
+                existingEntry.EndTime = item.Value.End;
+                existingEntry.EffectiveTo = null;
+                await _context.UpdateAsync(existingEntry);
+            }
+            else
+            {
+                await _context.InsertAsync(new WorkScheduleEntry
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = user.Id,
+                    DayOfWeek = item.Key,
+                    StartTime = item.Value.Start,
+                    EndTime = item.Value.End,
+                    EffectiveFrom = today
+                });
+            }
+        }
+
+        var newScheduleJson = System.Text.Json.JsonSerializer.Serialize(schedule);
+        if (sameDayChange == null)
+        {
+            await _context.InsertAsync(new ScheduleChange
+            {
+                UserId = user.Id,
+                EffectiveFrom = today,
+                PreviousScheduleJson = previousJson,
+                NewScheduleJson = newScheduleJson,
+                CreatedByUserId = changedBy
+            });
+        }
+        else
+        {
+            sameDayChange.NewScheduleJson = newScheduleJson;
+            sameDayChange.CreatedAtUtc = DateTime.UtcNow;
+            sameDayChange.CreatedByUserId = changedBy;
+            await _context.UpdateAsync(sameDayChange);
+        }
+
+        await transaction.CommitAsync();
     }
 }

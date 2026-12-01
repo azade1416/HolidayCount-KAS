@@ -57,6 +57,69 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Employee_schedule_can_be_updated_repeatedly_on_creation_day_and_history_is_current()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var initialSchedule = Weekdays("08:00", "16:00");
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Same-day schedule test",
+            email = $"same-day-schedule-{Guid.NewGuid():N}@example.com",
+            password = "test-password",
+            role = "employee",
+            workSchedule = initialSchedule
+        });
+
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        var firstUpdate = await _client.PutAsJsonAsync($"/api/auth/users/{employeeId}", new
+        {
+            workSchedule = Weekdays("08:00", "14:00")
+        });
+        var secondUpdate = await _client.PutAsJsonAsync($"/api/auth/users/{employeeId}", new
+        {
+            workSchedule = Weekdays("09:00", "15:00")
+        });
+
+        Assert.Equal(HttpStatusCode.OK, firstUpdate.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, secondUpdate.StatusCode);
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var todayEntries = await db.WorkScheduleEntries
+            .Where(x => x.UserId == employeeId && x.EffectiveFrom == today)
+            .ToListAsync();
+        Assert.Equal(5, todayEntries.Count);
+        Assert.All(todayEntries, entry =>
+        {
+            Assert.Equal(new TimeOnly(9, 0), entry.StartTime);
+            Assert.Equal(new TimeOnly(15, 0), entry.EndTime);
+        });
+
+        var historyResponse = await _client.GetAsync(
+            $"/api/employees/{employeeId}/schedule-history");
+        Assert.Equal(HttpStatusCode.OK, historyResponse.StatusCode);
+        var history = await historyResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement[]>();
+        var change = Assert.Single(history!);
+        Assert.Equal(today.ToString("yyyy-MM-dd"),
+            change.GetProperty("effectiveFrom").GetString());
+        using var previousSchedule = System.Text.Json.JsonDocument.Parse(
+            change.GetProperty("previousScheduleJson").GetString()!);
+        Assert.Equal(5, previousSchedule.RootElement.GetArrayLength());
+        Assert.Contains(previousSchedule.RootElement.EnumerateArray(), day =>
+            day.GetProperty("day").GetInt32() == (int)DayOfWeek.Monday
+            && day.GetProperty("from").GetString() == "08:00"
+            && day.GetProperty("to").GetString() == "16:00");
+        using var newSchedule = System.Text.Json.JsonDocument.Parse(
+            change.GetProperty("newScheduleJson").GetString()!);
+        Assert.Equal("09:00", newSchedule.RootElement.GetProperty("Monday")
+            .GetProperty("From").GetString());
+    }
+
+    [Fact]
     public async Task Schedule_change_preserves_accrued_hours_and_reprices_future_leave()
     {
         var adminToken = await GetAdminTokenAsync();
