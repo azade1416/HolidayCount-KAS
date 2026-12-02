@@ -172,9 +172,16 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
 
         var update = await _client.PutAsJsonAsync($"/api/auth/users/{employee.Id}", new
         {
-            workSchedule = Weekdays("08:00", "14:00")
+            workSchedule = Weekdays("08:00", "12:00")
         });
         Assert.Equal(HttpStatusCode.OK, update.StatusCode);
+
+        using (var convertedScope = _factory.Services.CreateScope())
+        {
+            var convertedAccount = await convertedScope.ServiceProvider
+                .GetRequiredService<AppDbContext>().HolidayBalances.FirstAsync(x => x.Id == account.Id);
+            Assert.Equal(20m, convertedAccount.EarnedHours);
+        }
 
         _client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", employeeToken);
@@ -192,12 +199,12 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
 
         Assert.Equal(HttpStatusCode.Created, requestResponse.StatusCode);
         var request = await requestResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        Assert.Equal(30m, request.GetProperty("requestedHours").GetDecimal());
+        Assert.Equal(20m, request.GetProperty("requestedHours").GetDecimal());
         Assert.Equal(5m, request.GetProperty("requestedDays").GetDecimal());
         using var updatedScope = _factory.Services.CreateScope();
         var updatedAccount = await updatedScope.ServiceProvider
             .GetRequiredService<AppDbContext>().HolidayBalances.FirstAsync(x => x.Id == account.Id);
-        Assert.True(updatedAccount.EarnedHours >= 40m);
+        Assert.True(updatedAccount.EarnedHours >= 20m);
 
         var outsideUsagePeriod = await _client.PostAsJsonAsync("/api/leave-requests", new
         {
@@ -208,6 +215,93 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             requestedHours = 1
         });
         Assert.Equal(HttpStatusCode.Conflict, outsideUsagePeriod.StatusCode);
+    }
+
+    [Fact]
+    public async Task Approved_transfer_is_debited_from_current_period_and_credited_to_next_period()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var periodStart = new DateOnly(today.Year, 9, 1);
+        var periodEnd = new DateOnly(today.Year + 1, 8, 31);
+        var usageEnd = new DateOnly(today.Year + 1, 12, 31);
+        User employee;
+        HolidayBalance currentBalance;
+        string employeeToken;
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            employee = new User
+            {
+                FullName = "Transfer test employee",
+                Email = $"transfer-{Guid.NewGuid():N}@example.com",
+                PasswordHash = "unused",
+                Role = "employee",
+                EmploymentStartDate = periodStart
+            };
+            await db.InsertAsync(employee);
+            employeeToken = scope.ServiceProvider.GetRequiredService<ITokenService>()
+                .GenerateToken(employee);
+            currentBalance = new HolidayBalance
+            {
+                UserId = employee.Id,
+                AccountType = HolidayAccountType.Weeks1To5,
+                EarningYear = today.Year,
+                EarningPeriodStart = periodStart,
+                EarningPeriodEnd = periodEnd,
+                UsagePeriodStart = periodStart,
+                UsagePeriodEnd = usageEnd,
+                EarnedHours = 32
+            };
+            await db.InsertAsync(currentBalance);
+            foreach (var item in Weekdays("08:00", "16:00"))
+            {
+                await db.InsertAsync(new WorkScheduleEntry
+                {
+                    UserId = employee.Id,
+                    DayOfWeek = item.Key,
+                    StartTime = TimeOnly.Parse(item.Value.From),
+                    EndTime = TimeOnly.Parse(item.Value.To),
+                    EffectiveFrom = periodStart
+                });
+            }
+        }
+
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", employeeToken);
+        var transferResponse = await _client.PostAsJsonAsync("/api/leave-requests/transfer", new
+        {
+            accountId = currentBalance.Id,
+            hours = 16m,
+            writtenAgreement = true
+        });
+        Assert.Equal(HttpStatusCode.Created, transferResponse.StatusCode);
+        var transferId = (await transferResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await GetAdminTokenAsync());
+        var approvalResponse = await _client.PostAsync(
+            $"/api/leave-requests/{transferId}/approve", null);
+        Assert.Equal(HttpStatusCode.OK, approvalResponse.StatusCode);
+
+        using var updatedScope = _factory.Services.CreateScope();
+        var updatedDb = updatedScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var updatedCurrent = await updatedDb.HolidayBalances.FirstAsync(x => x.Id == currentBalance.Id);
+        var nextBalance = await updatedDb.HolidayBalances.FirstOrDefaultAsync(x =>
+            x.UserId == employee.Id
+            && x.AccountType == HolidayAccountType.Weeks1To5
+            && x.EarningYear == today.Year + 1);
+        Assert.Equal(16m, updatedCurrent.TransferredHours);
+        Assert.NotNull(nextBalance);
+        Assert.Equal(16m, nextBalance!.EarnedHours);
+        var transferTransactions = await updatedDb.HolidayTransactions
+            .Where(x => x.LeaveRequestId == transferId
+                && x.TransactionType == HolidayTransactionType.Transfer)
+            .ToListAsync();
+        Assert.Equal(2, transferTransactions.Count);
+        Assert.Contains(transferTransactions, x => x.HolidayBalanceId == currentBalance.Id);
+        Assert.Contains(transferTransactions, x => x.HolidayBalanceId == nextBalance.Id);
     }
 
     [Fact]

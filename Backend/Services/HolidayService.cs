@@ -561,7 +561,9 @@ public class HolidayService : IHolidayService
         {
             var balance = await _db.HolidayBalances.FirstOrDefaultAsync(x =>
                 x.UserId == request.UserId && x.AccountType == request.AccountType
-                && x.UsagePeriodStart <= request.StartDate && x.UsagePeriodEnd >= request.EndDate);
+                && (request.RequestType == LeaveRequestType.Transfer
+                    ? x.UsagePeriodEnd == request.StartDate
+                    : x.UsagePeriodStart <= request.StartDate && x.UsagePeriodEnd >= request.EndDate));
             if (balance == null)
                 throw new InvalidOperationException("No matching holiday balance.");
 
@@ -579,8 +581,46 @@ public class HolidayService : IHolidayService
                     : HolidayTransactionType.Usage,
                 TransactionDate = DateOnly.FromDateTime(DateTime.UtcNow),
                 Units = request.RequestedHours,
-                LeaveRequestId = request.Id
+                LeaveRequestId = request.Id,
+                Notes = request.RequestType == LeaveRequestType.Transfer
+                    ? $"Transferred out to earning period {balance.EarningYear + 1}."
+                    : null
             });
+
+            if (request.RequestType == LeaveRequestType.Transfer)
+            {
+                var nextEarningYear = balance.EarningYear + 1;
+                var nextBalance = await _db.HolidayBalances.FirstOrDefaultAsync(x =>
+                    x.UserId == request.UserId
+                    && x.AccountType == balance.AccountType
+                    && x.EarningYear == nextEarningYear);
+                if (nextBalance == null)
+                {
+                    nextBalance = new HolidayBalance
+                    {
+                        UserId = balance.UserId,
+                        AccountType = balance.AccountType,
+                        EarningYear = nextEarningYear,
+                        EarningPeriodStart = balance.EarningPeriodStart.AddYears(1),
+                        EarningPeriodEnd = balance.EarningPeriodEnd.AddYears(1),
+                        UsagePeriodStart = balance.UsagePeriodStart.AddYears(1),
+                        UsagePeriodEnd = balance.UsagePeriodEnd.AddYears(1)
+                    };
+                    await _db.InsertAsync(nextBalance);
+                }
+
+                nextBalance.EarnedHours += request.RequestedHours;
+                await _db.UpdateAsync(nextBalance);
+                await _db.InsertAsync(new HolidayTransaction
+                {
+                    HolidayBalanceId = nextBalance.Id,
+                    TransactionType = HolidayTransactionType.Transfer,
+                    TransactionDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                    Units = request.RequestedHours,
+                    LeaveRequestId = request.Id,
+                    Notes = $"Transferred in from earning period {balance.EarningYear}."
+                });
+            }
         }
 
         request.Status = LeaveRequestStatus.Approved;
