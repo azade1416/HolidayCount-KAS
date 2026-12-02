@@ -126,6 +126,10 @@ I used Claude to check the state of the project and to brainstorm the simplest w
 For security, Claude helped me choose which attacks to test on our API: no token or a fake token, the wrong role, opening another employee’s data by changing the id in the URL, and harmful input. For the deployment, it helped me plan the setup with Fly.io and Neon and how to keep the secrets out of git.
 I also used it to plan how much time each issue needed, so we could share the work well in the team and keep a good pace.
 
+AI Disclosure – Backend (Kyrylo)
+
+I used GitHub Copilot to help fix a bug that allowed leave requests without a valid holiday account. It helped identify a legacy path that trusted client-supplied hours and bypassed balance checks. I reviewed the fix and updated the authorization test to focus on ownership.
+
 ## AI-Generated Text
 
 AI was used to improve some concepts and wording and to correct grammar. When we write the text, we know the idea, but in some cases, AI helps us explain it more clearly and express it in a more advanced way.
