@@ -11,6 +11,7 @@ public class CreateUserDto
     [EmailAddress]
     public string Email { get; set; } = string.Empty;
     [Required(ErrorMessage = "Password is required")]
+    [MinLength(15, ErrorMessage = "Password must be at least 15 characters.")] // NIST SP 800-63B-4: password is the only factor
     public string Password { get; set; } = string.Empty;
     public string Role { get; set; } = "employee";
     public EmploymentType EmploymentType { get; set; } = EmploymentType.FullTime;
