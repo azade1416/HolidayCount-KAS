@@ -125,7 +125,8 @@ public class AuthController : ControllerBase
             FullName = dto.FullName,
             Email = dto.Email,
             PasswordHash = passwordHash,
-            Role = targetRole
+            Role = targetRole,
+            EmploymentType = dto.EmploymentType
         };
 
         await _context.InsertAsync(user);
@@ -154,11 +155,13 @@ public class AuthController : ControllerBase
             return NotFound(new { message = "User not found" });
         }
         
+        if (dto.Email != null
+            && await _context.Users.AnyAsync(u => u.Email == dto.Email && u.Id != id))
+            return BadRequest(new { message = "Email is already taken" });
+
         if (!string.IsNullOrEmpty(dto.Password))
-        {
             targetUser.PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password);
-        }
-        
+
         if (!string.IsNullOrWhiteSpace(dto.Role))
         {
             string newRole = dto.Role.Trim().ToLowerInvariant();
@@ -169,15 +172,12 @@ public class AuthController : ControllerBase
             targetUser.Role = newRole;
         }
 
-        await _context.UpdateAsync(targetUser);
         if (dto.Email != null)
-        {
-            if (await _context.Users.AnyAsync(u => u.Email == dto.Email && u.Id != id))
-                return BadRequest(new { message = "Email is already taken" });
             targetUser.Email = dto.Email;
-        }
         if (dto.Name != null) targetUser.FullName = dto.Name;
         if (dto.EmploymentType.HasValue) targetUser.EmploymentType = dto.EmploymentType.Value;
+
+        await _context.UpdateAsync(targetUser);
         if (dto.WorkSchedule != null)
             await ReplaceScheduleAsync(targetUser, dto.WorkSchedule, currentUser.Id);
         return Ok(new { message = "User updated successfully" });

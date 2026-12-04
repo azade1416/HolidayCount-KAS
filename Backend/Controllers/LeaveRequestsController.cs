@@ -91,7 +91,9 @@ public class LeaveRequestsController : ControllerBase
             return Conflict(new { message = "Only pending requests can be rejected." });
 
         var result = await _holidays.RejectAsync(id, reviewer.Id, dto?.Reason);
-        return Ok(result);
+        return result == null
+            ? Conflict(new { message = "Only pending requests can be rejected." })
+            : Ok(result);
     }
 
     [HttpPost("transfer")]
