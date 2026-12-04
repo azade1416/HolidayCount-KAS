@@ -220,7 +220,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
         var requestId = (await created.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("id").GetGuid();
 
-        var reviewerToken = await _factory.TokenForNewUser("accountant");
+        var reviewerToken = await GetReviewerTokenAsync();
         _client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", reviewerToken);
         var approvals = await Task.WhenAll(
@@ -232,6 +232,46 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
         using var scope = _factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var balance = await db.HolidayBalances.FirstAsync(x => x.Id == accounts[0].Id);
+        Assert.Equal(8m, balance.UsedHours);
+        Assert.Equal(1, await db.HolidayTransactions.CountAsync(x =>
+            x.LeaveRequestId == requestId && x.TransactionType == HolidayTransactionType.Usage));
+    }
+
+    [Fact]
+    public async Task Rejecting_an_already_approved_request_returns_conflict_without_reversing_balance()
+    {
+        var (_, employeeToken, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", employeeToken);
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+        while (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            date = date.AddDays(1);
+        var created = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = accounts[0].Id,
+            startDate = date,
+            endDate = date,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var requestId = (await created.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("id").GetGuid();
+
+        var reviewerToken = await GetReviewerTokenAsync();
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", reviewerToken);
+        var approval = await _client.PostAsync($"/api/leave-requests/{requestId}/approve", null);
+        Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+
+        var rejection = await _client.PostAsJsonAsync(
+            $"/api/leave-requests/{requestId}/reject", new { reason = "Late decision" });
+        Assert.Equal(HttpStatusCode.Conflict, rejection.StatusCode);
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var request = await db.LeaveRequests.FirstAsync(x => x.Id == requestId);
+        var balance = await db.HolidayBalances.FirstAsync(x => x.Id == accounts[0].Id);
+        Assert.Equal(LeaveRequestStatus.Approved, request.Status);
         Assert.Equal(8m, balance.UsedHours);
         Assert.Equal(1, await db.HolidayTransactions.CountAsync(x =>
             x.LeaveRequestId == requestId && x.TransactionType == HolidayTransactionType.Usage));

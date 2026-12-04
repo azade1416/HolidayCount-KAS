@@ -489,6 +489,19 @@ public class HolidayService : IHolidayService
                 && x.StartDate >= balance.UsagePeriodStart
                 && x.EndDate <= balance.UsagePeriodEnd)
             .SumAsync(x => (decimal?)x.RequestedHours) ?? 0;
+        var pendingTransferHours = await _db.LeaveRequests
+            .Where(x => x.UserId == userId
+                && x.AccountType == balance.AccountType
+                && x.Status == LeaveRequestStatus.Pending
+                && x.RequestType == LeaveRequestType.Transfer
+                && x.StartDate >= balance.UsagePeriodStart
+                && x.EndDate <= balance.UsagePeriodEnd)
+            .SumAsync(x => (decimal?)x.RequestedHours) ?? 0;
+
+        if (balance.TransferredHours + pendingTransferHours + hours > maximumTransferHours)
+            throw new ArgumentException(
+                $"Total holiday transfers cannot exceed {maximumTransferHours:0.00} hours per earning period.");
+
         var available = balance.EarnedHours - balance.UsedHours - balance.TransferredHours - pendingHours;
         if (hours > available)
             throw new InvalidOperationException("Transfer exceeds available holiday.");
@@ -633,15 +646,17 @@ public class HolidayService : IHolidayService
 
     public async Task<LeaveRequest?> RejectAsync(Guid requestId, Guid reviewerId, string? reason)
     {
-        var request = await _db.LeaveRequests.FirstOrDefaultAsync(x => x.Id == requestId);
-        if (request == null || request.Status != LeaveRequestStatus.Pending)
+        var reviewedAt = DateTime.UtcNow;
+        var updated = await _db.LeaveRequests
+            .Where(x => x.Id == requestId && x.Status == LeaveRequestStatus.Pending)
+            .Set(x => x.Status, LeaveRequestStatus.Rejected)
+            .Set(x => x.RejectionReason, string.IsNullOrWhiteSpace(reason) ? null : reason.Trim())
+            .Set(x => x.ReviewedAtUtc, reviewedAt)
+            .Set(x => x.ReviewedByUserId, reviewerId)
+            .UpdateAsync();
+        if (updated == 0)
             return null;
 
-        request.Status = LeaveRequestStatus.Rejected;
-        request.RejectionReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
-        request.ReviewedAtUtc = DateTime.UtcNow;
-        request.ReviewedByUserId = reviewerId;
-        await _db.UpdateAsync(request);
-        return request;
+        return await _db.LeaveRequests.FirstOrDefaultAsync(x => x.Id == requestId);
     }
 }

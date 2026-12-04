@@ -25,7 +25,7 @@ public class CreateTransferDto
 {
     [Required]
     public Guid AccountId { get; set; }
-    [Range(0.01, 37)]
+    [Range(0.01, 500)]
     public decimal Hours { get; set; }
     [Required]
     public bool WrittenAgreement { get; set; }

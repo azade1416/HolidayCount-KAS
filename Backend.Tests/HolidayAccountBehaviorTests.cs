@@ -120,6 +120,49 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Create_and_update_user_persist_employment_type_and_profile_fields()
+    {
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await GetAdminTokenAsync());
+        var originalEmail = $"part-time-{Guid.NewGuid():N}@example.com";
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Part-time employee",
+            email = originalEmail,
+            password = "test-password-long",
+            role = "employee",
+            employmentType = EmploymentType.PartTime,
+            workSchedule = Weekdays("08:00", "12:00")
+        });
+
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        using (var createdScope = _factory.Services.CreateScope())
+        {
+            var db = createdScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var createdUser = await db.Users.FirstAsync(x => x.Id == employeeId);
+            Assert.Equal(EmploymentType.PartTime, createdUser.EmploymentType);
+        }
+
+        var updatedEmail = $"updated-part-time-{Guid.NewGuid():N}@example.com";
+        var updateResponse = await _client.PutAsJsonAsync($"/api/auth/users/{employeeId}", new
+        {
+            name = "Updated part-time employee",
+            email = updatedEmail,
+            employmentType = EmploymentType.FullTime
+        });
+        Assert.Equal(HttpStatusCode.OK, updateResponse.StatusCode);
+
+        using var updatedScope = _factory.Services.CreateScope();
+        var updatedDb = updatedScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var updatedUser = await updatedDb.Users.FirstAsync(x => x.Id == employeeId);
+        Assert.Equal("Updated part-time employee", updatedUser.FullName);
+        Assert.Equal(updatedEmail, updatedUser.Email);
+        Assert.Equal(EmploymentType.FullTime, updatedUser.EmploymentType);
+    }
+
+    [Fact]
     public async Task Schedule_change_preserves_accrued_hours_and_reprices_future_leave()
     {
         var adminToken = await GetAdminTokenAsync();
@@ -302,6 +345,93 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         Assert.Equal(2, transferTransactions.Count);
         Assert.Contains(transferTransactions, x => x.HolidayBalanceId == currentBalance.Id);
         Assert.Contains(transferTransactions, x => x.HolidayBalanceId == nextBalance.Id);
+    }
+
+    [Fact]
+    public async Task Total_transfers_cannot_exceed_five_workdays_including_pending_and_approved()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var periodStart = new DateOnly(today.Year, 9, 1);
+        var periodEnd = new DateOnly(today.Year + 1, 8, 31);
+        var usageEnd = new DateOnly(today.Year + 1, 12, 31);
+        User employee;
+        HolidayBalance account;
+        string employeeToken;
+        var schedule = Weekdays("08:00", "15:24");
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            employee = new User
+            {
+                FullName = "Transfer cap employee",
+                Email = $"transfer-cap-{Guid.NewGuid():N}@example.com",
+                PasswordHash = "unused",
+                Role = "employee",
+                EmploymentStartDate = periodStart
+            };
+            await db.InsertAsync(employee);
+            employeeToken = scope.ServiceProvider.GetRequiredService<ITokenService>()
+                .GenerateToken(employee);
+            account = new HolidayBalance
+            {
+                UserId = employee.Id,
+                AccountType = HolidayAccountType.Weeks1To5,
+                EarningYear = today.Year,
+                EarningPeriodStart = periodStart,
+                EarningPeriodEnd = periodEnd,
+                UsagePeriodStart = periodStart,
+                UsagePeriodEnd = usageEnd,
+                EarnedHours = 80
+            };
+            await db.InsertAsync(account);
+            foreach (var item in schedule)
+            {
+                await db.InsertAsync(new WorkScheduleEntry
+                {
+                    UserId = employee.Id,
+                    DayOfWeek = item.Key,
+                    StartTime = TimeOnly.Parse(item.Value.From),
+                    EndTime = TimeOnly.Parse(item.Value.To),
+                    EffectiveFrom = periodStart
+                });
+            }
+        }
+
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", employeeToken);
+        var firstTransfer = await _client.PostAsJsonAsync("/api/leave-requests/transfer", new
+        {
+            accountId = account.Id,
+            hours = 20m,
+            writtenAgreement = true
+        });
+        Assert.Equal(HttpStatusCode.Created, firstTransfer.StatusCode);
+
+        var overLimitWhilePending = await _client.PostAsJsonAsync("/api/leave-requests/transfer", new
+        {
+            accountId = account.Id,
+            hours = 18m,
+            writtenAgreement = true
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, overLimitWhilePending.StatusCode);
+
+        var transferId = (await firstTransfer.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await GetAdminTokenAsync());
+        var approval = await _client.PostAsync($"/api/leave-requests/{transferId}/approve", null);
+        Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", employeeToken);
+        var overLimitAfterApproval = await _client.PostAsJsonAsync("/api/leave-requests/transfer", new
+        {
+            accountId = account.Id,
+            hours = 18m,
+            writtenAgreement = true
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, overLimitAfterApproval.StatusCode);
     }
 
     [Fact]
