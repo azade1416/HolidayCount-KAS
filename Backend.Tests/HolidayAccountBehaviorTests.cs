@@ -35,7 +35,7 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         {
             fullName = "Period test employee",
             email,
-            password = "test-password",
+            password = "test-password-long",
             role = "employee",
             workSchedule = schedule
         });
@@ -66,7 +66,7 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         {
             fullName = "Same-day schedule test",
             email = $"same-day-schedule-{Guid.NewGuid():N}@example.com",
-            password = "test-password",
+            password = "test-password-long",
             role = "employee",
             workSchedule = initialSchedule
         });
