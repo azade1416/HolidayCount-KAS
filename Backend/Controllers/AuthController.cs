@@ -126,7 +126,8 @@ public class AuthController : ControllerBase
             Email = dto.Email,
             PasswordHash = passwordHash,
             Role = targetRole,
-            EmploymentType = dto.EmploymentType
+            EmploymentType = dto.EmploymentType,
+            EmploymentStartDate = dto.EmploymentStartDate ?? DateOnly.FromDateTime(DateTime.UtcNow)
         };
 
         await _context.InsertAsync(user);
@@ -227,24 +228,14 @@ public class AuthController : ControllerBase
                 DayOfWeek = item.Key,
                 StartTime = start,
                 EndTime = end,
-                EffectiveFrom = DateOnly.FromDateTime(DateTime.UtcNow)
+                EffectiveFrom = user.EmploymentStartDate
             });
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         foreach (var accountType in new[] { HolidayAccountType.Weeks1To5, HolidayAccountType.Week6 })
         {
-            await _context.InsertAsync(new HolidayBalance
-            {
-                Id = Guid.NewGuid(),
-                UserId = user.Id,
-                AccountType = accountType,
-                EarningYear = today.Year,
-                EarningPeriodStart = new DateOnly(today.Year, 9, 1),
-                EarningPeriodEnd = new DateOnly(today.Year + 1, 8, 31),
-                UsagePeriodStart = new DateOnly(today.Year, 9, 1),
-                UsagePeriodEnd = new DateOnly(today.Year + 1, 12, 31)
-            });
+            await _context.InsertAsync(
+                HolidayBalancePeriods.ForDate(user.Id, accountType, user.EmploymentStartDate));
         }
     }
 

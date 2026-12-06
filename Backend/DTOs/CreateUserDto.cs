@@ -15,5 +15,6 @@ public class CreateUserDto
     public string Password { get; set; } = string.Empty;
     public string Role { get; set; } = "employee";
     public EmploymentType EmploymentType { get; set; } = EmploymentType.FullTime;
+    public DateOnly? EmploymentStartDate { get; set; }
     public Dictionary<DayOfWeek, DailyScheduleDto> WorkSchedule { get; set; } = new();
 }

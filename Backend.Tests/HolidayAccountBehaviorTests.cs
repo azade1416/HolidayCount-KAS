@@ -49,11 +49,148 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         var accounts = await db.HolidayBalances.Where(x => x.UserId == userId).ToListAsync();
 
         Assert.Equal(2, accounts.Count);
-        Assert.All(accounts, account =>
+        var seasonYear = today.Month >= 9 ? today.Year : today.Year - 1;
+        var weeks1To5 = Assert.Single(accounts, x => x.AccountType == HolidayAccountType.Weeks1To5);
+        Assert.Equal(new DateOnly(seasonYear, 9, 1), weeks1To5.EarningPeriodStart);
+        Assert.Equal(new DateOnly(seasonYear + 1, 8, 31), weeks1To5.EarningPeriodEnd);
+        Assert.Equal(new DateOnly(seasonYear, 9, 1), weeks1To5.UsagePeriodStart);
+        Assert.Equal(new DateOnly(seasonYear + 1, 12, 31), weeks1To5.UsagePeriodEnd);
+
+        var week6 = Assert.Single(accounts, x => x.AccountType == HolidayAccountType.Week6);
+        Assert.Equal(new DateOnly(today.Year, 1, 1), week6.EarningPeriodStart);
+        Assert.Equal(new DateOnly(today.Year, 12, 31), week6.EarningPeriodEnd);
+        Assert.Equal(new DateOnly(today.Year + 1, 5, 1), week6.UsagePeriodStart);
+        Assert.Equal(new DateOnly(today.Year + 2, 4, 30), week6.UsagePeriodEnd);
+    }
+
+    [Fact]
+    public async Task January_start_uses_account_specific_periods_and_creates_future_periods_idempotently()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var employmentStart = new DateOnly(2027, 1, 15);
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
         {
-            Assert.Equal(new DateOnly(today.Year + 1, 8, 31), account.EarningPeriodEnd);
-            Assert.Equal(new DateOnly(today.Year + 1, 12, 31), account.UsagePeriodEnd);
+            fullName = "January start employee",
+            email = $"january-start-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            employmentStartDate = employmentStart,
+            workSchedule = Weekdays("08:00", "16:00")
         });
+
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var accounts = await db.HolidayBalances.Where(x => x.UserId == employeeId).ToListAsync();
+            var weeks1To5 = Assert.Single(accounts, x => x.AccountType == HolidayAccountType.Weeks1To5);
+            Assert.Equal(new DateOnly(2026, 9, 1), weeks1To5.EarningPeriodStart);
+            Assert.Equal(new DateOnly(2027, 8, 31), weeks1To5.EarningPeriodEnd);
+            var week6 = Assert.Single(accounts, x => x.AccountType == HolidayAccountType.Week6);
+            Assert.Equal(new DateOnly(2027, 1, 1), week6.EarningPeriodStart);
+            Assert.Equal(new DateOnly(2027, 12, 31), week6.EarningPeriodEnd);
+        }
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+            await holidays.EnsureAccrualsAsync(employeeId, new DateOnly(2027, 1, 31));
+            await holidays.EnsureAccrualsAsync(employeeId, new DateOnly(2027, 9, 1));
+            await holidays.EnsureAccrualsAsync(employeeId, new DateOnly(2027, 9, 1));
+            await holidays.EnsureAccrualsAsync(employeeId, new DateOnly(2028, 1, 1));
+            await holidays.EnsureAccrualsAsync(employeeId, new DateOnly(2028, 1, 1));
+        }
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var allAccounts = await verifyDb.HolidayBalances.Where(x => x.UserId == employeeId).ToListAsync();
+        Assert.Equal(2, allAccounts.Count(x => x.AccountType == HolidayAccountType.Weeks1To5));
+        Assert.Equal(2, allAccounts.Count(x => x.AccountType == HolidayAccountType.Week6));
+        Assert.Contains(allAccounts, x =>
+            x.AccountType == HolidayAccountType.Weeks1To5
+            && x.EarningPeriodStart == new DateOnly(2027, 9, 1)
+            && x.EarningPeriodEnd == new DateOnly(2028, 8, 31));
+        Assert.Contains(allAccounts, x =>
+            x.AccountType == HolidayAccountType.Week6
+            && x.EarningPeriodStart == new DateOnly(2028, 1, 1)
+            && x.EarningPeriodEnd == new DateOnly(2028, 12, 31));
+    }
+
+    [Fact]
+    public async Task First_month_accrual_is_prorated_by_employed_calendar_days()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var employmentStart = new DateOnly(2027, 4, 16);
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Partial month employee",
+            email = $"partial-month-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            employmentStartDate = employmentStart,
+            workSchedule = Weekdays("08:00", "16:00")
+        });
+
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+            await holidays.EnsureAccrualsAsync(employeeId, new DateOnly(2027, 4, 30));
+        }
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var db = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var week6 = await db.HolidayBalances.FirstAsync(x =>
+            x.UserId == employeeId && x.AccountType == HolidayAccountType.Week6);
+        var accrual = await db.MonthlyAccruals.FirstAsync(x =>
+            x.HolidayBalanceId == week6.Id && x.AccrualMonth == new DateOnly(2027, 4, 1));
+        Assert.Equal(1.67m, accrual.EarnedHours);
+    }
+
+    [Fact]
+    public async Task Account_usage_period_boundaries_are_inclusive_and_outside_dates_are_rejected()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Usage boundary employee",
+            email = $"usage-boundary-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            employmentStartDate = new DateOnly(2026, 9, 1),
+            workSchedule = Weekdays("08:00", "16:00")
+        });
+
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var accounts = await db.HolidayBalances.Where(x => x.UserId == employeeId).ToListAsync();
+        var weeks1To5 = Assert.Single(accounts, x => x.AccountType == HolidayAccountType.Weeks1To5);
+        var week6 = Assert.Single(accounts, x => x.AccountType == HolidayAccountType.Week6);
+        var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+
+        await holidays.CreateHolidayAsync(employeeId, weeks1To5.Id, new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 1));
+        await holidays.CreateHolidayAsync(employeeId, weeks1To5.Id, new DateOnly(2027, 12, 31), new DateOnly(2027, 12, 31));
+        await holidays.CreateHolidayAsync(employeeId, week6.Id, new DateOnly(2027, 5, 1), new DateOnly(2027, 5, 3));
+        await holidays.CreateHolidayAsync(employeeId, week6.Id, new DateOnly(2028, 4, 28), new DateOnly(2028, 4, 30));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            holidays.CreateHolidayAsync(employeeId, weeks1To5.Id, new DateOnly(2026, 8, 31), new DateOnly(2026, 8, 31)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            holidays.CreateHolidayAsync(employeeId, weeks1To5.Id, new DateOnly(2028, 1, 1), new DateOnly(2028, 1, 1)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            holidays.CreateHolidayAsync(employeeId, week6.Id, new DateOnly(2027, 4, 30), new DateOnly(2027, 4, 30)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            holidays.CreateHolidayAsync(employeeId, week6.Id, new DateOnly(2028, 5, 1), new DateOnly(2028, 5, 1)));
     }
 
     [Fact]

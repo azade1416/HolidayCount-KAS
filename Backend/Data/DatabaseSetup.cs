@@ -308,17 +308,8 @@ public static class DatabaseSetup
 
         foreach (var accountType in new[] { HolidayAccountType.Weeks1To5, HolidayAccountType.Week6 })
         {
-            await db.InsertAsync(new HolidayBalance
-            {
-                Id = Guid.NewGuid(),
-                UserId = employee.Id,
-                AccountType = accountType,
-                EarningYear = today.Year,
-                EarningPeriodStart = new DateOnly(today.Year, 9, 1),
-                EarningPeriodEnd = new DateOnly(today.Year + 1, 8, 31),
-                UsagePeriodStart = new DateOnly(today.Year, 9, 1),
-                UsagePeriodEnd = new DateOnly(today.Year + 1, 12, 31)
-            });
+            await db.InsertAsync(
+                HolidayBalancePeriods.ForDate(employee.Id, accountType, employee.EmploymentStartDate));
         }
     }
 

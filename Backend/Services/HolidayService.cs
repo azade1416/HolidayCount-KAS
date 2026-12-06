@@ -72,6 +72,20 @@ public class HolidayService : IHolidayService
     {
         var user = await _db.Users.FirstOrDefaultAsync(x => x.Id == userId)
             ?? throw new KeyNotFoundException("Employee not found.");
+        var periodDate = throughDate < user.EmploymentStartDate
+            ? user.EmploymentStartDate
+            : throughDate;
+        foreach (var accountType in new[] { HolidayAccountType.Weeks1To5, HolidayAccountType.Week6 })
+        {
+            var currentPeriod = HolidayBalancePeriods.ForDate(userId, accountType, periodDate);
+            var exists = await _db.HolidayBalances.AnyAsync(x =>
+                x.UserId == userId
+                && x.AccountType == accountType
+                && x.EarningYear == currentPeriod.EarningYear);
+            if (!exists)
+                await _db.InsertAsync(currentPeriod);
+        }
+
         var balances = await _db.HolidayBalances.Where(x => x.UserId == userId).ToListAsync();
         foreach (var balance in balances)
         {
@@ -95,7 +109,8 @@ public class HolidayService : IHolidayService
                 if (averageDayHours <= 0)
                     throw new InvalidOperationException($"No working schedule exists for {month:yyyy-MM}.");
 
-                var earnedHours = decimal.Round(rate * averageDayHours, 2, MidpointRounding.AwayFromZero);
+                var earnedHours = CalculateMonthlyAccrualHours(
+                    rate, averageDayHours, month, user.EmploymentStartDate, balance.EarningPeriodStart);
                 await using var transaction = await _db.BeginTransactionAsync();
                 await _db.InsertAsync(new MonthlyAccrual
                 {
@@ -156,7 +171,8 @@ public class HolidayService : IHolidayService
                 var averageDayHours = await GetAverageScheduledDayHoursAsync(userId, month);
                 if (averageDayHours <= 0)
                     throw new InvalidOperationException($"No working schedule exists for {month:yyyy-MM}.");
-                earnedHours += decimal.Round(rate * averageDayHours, 2, MidpointRounding.AwayFromZero);
+                earnedHours += CalculateMonthlyAccrualHours(
+                    rate, averageDayHours, month, user.EmploymentStartDate, balance.EarningPeriodStart);
             }
             month = month.AddMonths(1);
         }
@@ -348,6 +364,27 @@ public class HolidayService : IHolidayService
         }
 
         return annualHours / 7.4m / 12m;
+    }
+
+    private static decimal CalculateMonthlyAccrualHours(
+        decimal monthlyAccrualDays,
+        decimal averageDayHours,
+        DateOnly month,
+        DateOnly employmentStartDate,
+        DateOnly earningPeriodStart)
+    {
+        var earnedHours = monthlyAccrualDays * averageDayHours;
+        var firstEligibleDate = employmentStartDate > earningPeriodStart
+            ? employmentStartDate
+            : earningPeriodStart;
+        if (firstEligibleDate.Year == month.Year && firstEligibleDate.Month == month.Month)
+        {
+            var daysInMonth = DateTime.DaysInMonth(month.Year, month.Month);
+            var employedDays = daysInMonth - firstEligibleDate.Day + 1;
+            earnedHours *= (decimal)employedDays / daysInMonth;
+        }
+
+        return decimal.Round(earnedHours, 2, MidpointRounding.AwayFromZero);
     }
 
     private async Task<bool> GetBooleanRuleAsync(string key, DateOnly effectiveDate, bool fallback)

@@ -99,7 +99,7 @@ public class LeaveRequestInputTests : IClassFixture<ApiFactory>
                     DayOfWeek = day,
                     StartTime = new TimeOnly(8, 0),
                     EndTime = new TimeOnly(16, 0),
-                    EffectiveFrom = periodStart
+                    EffectiveFrom = user.EmploymentStartDate
                 });
             }
         }

@@ -312,7 +312,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
             Email = $"rule-test-{Guid.NewGuid():N}@example.com",
             PasswordHash = "unused",
             Role = "employee",
-            EmploymentStartDate = accrualPeriodStartsTwoMonthsAgo ? periodStart : today
+            EmploymentStartDate = periodStart
         };
         await db.InsertAsync(user);
 
@@ -324,7 +324,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
                 DayOfWeek = day,
                 StartTime = new TimeOnly(8, 0),
                 EndTime = new TimeOnly(16, 0),
-                EffectiveFrom = periodStart
+                EffectiveFrom = user.EmploymentStartDate
             });
         }
 
