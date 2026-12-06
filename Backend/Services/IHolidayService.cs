@@ -5,6 +5,10 @@ namespace Backend.Services;
 public interface IHolidayService
 {
     Task<decimal> CalculateHoursAsync(Guid userId, DateOnly startDate, DateOnly endDate);
+    Task<(decimal Hours, decimal Days)> CalculateLeaveDurationAsync(
+        Guid userId,
+        DateOnly startDate,
+        DateOnly endDate);
     Task EnsureAccrualsAsync(Guid userId, DateOnly throughDate);
     Task<decimal> ProjectAccruedHoursAsync(Guid userId, HolidayBalance balance, DateOnly throughDate);
     Task<LeaveRequest> CreateHolidayAsync(Guid userId, Guid accountId, DateOnly startDate, DateOnly endDate);

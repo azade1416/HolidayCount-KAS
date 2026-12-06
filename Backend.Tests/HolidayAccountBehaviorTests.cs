@@ -178,13 +178,10 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         var week6 = Assert.Single(accounts, x => x.AccountType == HolidayAccountType.Week6);
         var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
 
-        await holidays.CreateHolidayAsync(employeeId, weeks1To5.Id, new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 1));
         await holidays.CreateHolidayAsync(employeeId, weeks1To5.Id, new DateOnly(2027, 12, 31), new DateOnly(2027, 12, 31));
         await holidays.CreateHolidayAsync(employeeId, week6.Id, new DateOnly(2027, 5, 1), new DateOnly(2027, 5, 3));
         await holidays.CreateHolidayAsync(employeeId, week6.Id, new DateOnly(2028, 4, 28), new DateOnly(2028, 4, 30));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            holidays.CreateHolidayAsync(employeeId, weeks1To5.Id, new DateOnly(2026, 8, 31), new DateOnly(2026, 8, 31)));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             holidays.CreateHolidayAsync(employeeId, weeks1To5.Id, new DateOnly(2028, 1, 1), new DateOnly(2028, 1, 1)));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -247,6 +244,120 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             .SumAsync(x => x.EarnedHours);
         Assert.InRange(fullTimeAnnualHours, 184.9m, 185.1m);
         Assert.InRange(partTimeAnnualHours, 110.9m, 111.1m);
+    }
+
+    [Fact]
+    public async Task Accrual_rule_changes_apply_from_the_next_earning_period_only()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var employmentStart = new DateOnly(2026, 9, 1);
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Rule period employee",
+            email = $"rule-period-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            employmentStartDate = employmentStart,
+            workSchedule = Weekdays("08:00", "15:24")
+        });
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.InsertAsync(new SystemParameter
+            {
+                Key = HolidayRuleSettingKeys.Weeks1To5HoursPerYear,
+                Value = System.Text.Json.JsonSerializer.Serialize(240m),
+                EffectiveFrom = new DateOnly(2027, 3, 1)
+            });
+            var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+            await holidays.EnsureAccrualsAsync(employeeId, new DateOnly(2028, 8, 31));
+        }
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var oldPeriod = await verifyDb.HolidayBalances.FirstAsync(x =>
+            x.UserId == employeeId
+            && x.AccountType == HolidayAccountType.Weeks1To5
+            && x.EarningPeriodStart == new DateOnly(2026, 9, 1));
+        var nextPeriod = await verifyDb.HolidayBalances.FirstAsync(x =>
+            x.UserId == employeeId
+            && x.AccountType == HolidayAccountType.Weeks1To5
+            && x.EarningPeriodStart == new DateOnly(2027, 9, 1));
+        Assert.InRange(oldPeriod.EarnedHours, 184.9m, 185.1m);
+        Assert.InRange(nextPeriod.EarnedHours, 239.9m, 240.1m);
+    }
+
+    [Fact]
+    public async Task Past_holiday_requests_return_bad_request()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Past request employee",
+            email = $"past-request-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            workSchedule = Weekdays("08:00", "16:00")
+        });
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var account = await db.HolidayBalances.FirstAsync(x =>
+            x.UserId == employeeId && x.AccountType == HolidayAccountType.Weeks1To5);
+        var employeeToken = scope.ServiceProvider.GetRequiredService<ITokenService>()
+            .GenerateToken(await db.Users.FirstAsync(x => x.Id == employeeId));
+
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", employeeToken);
+        var yesterday = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-1);
+        var response = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = account.Id,
+            startDate = yesterday,
+            endDate = yesterday,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Duplicate_administrator_and_accountant_creation_return_bad_request()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+        foreach (var role in new[] { "admin", "accountant" })
+        {
+            if (role == "accountant")
+            {
+                using var scope = _factory.Services.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<AppDbContext>().InsertAsync(new User
+                {
+                    FullName = "Existing accountant",
+                    Email = $"existing-accountant-{Guid.NewGuid():N}@example.com",
+                    PasswordHash = "unused",
+                    Role = "accountant"
+                });
+            }
+
+            var response = await _client.PostAsJsonAsync("/api/auth/users", new
+            {
+                fullName = $"Duplicate {role}",
+                email = $"duplicate-{role}-{Guid.NewGuid():N}@example.com",
+                password = "test-password-long",
+                role
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
     }
 
     [Fact]
@@ -578,24 +689,81 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             }
         }
 
+        var pendingDate = today.AddDays(14);
+        while (pendingDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            pendingDate = pendingDate.AddDays(1);
+        var approvedDate = pendingDate.AddDays(7);
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", employeeToken);
+        var pendingResponse = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = account.Id,
+            startDate = pendingDate,
+            endDate = pendingDate,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        var approvedResponse = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = account.Id,
+            startDate = approvedDate,
+            endDate = approvedDate,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        Assert.Equal(HttpStatusCode.Created, pendingResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, approvedResponse.StatusCode);
+        var pendingId = (await pendingResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        var approvedId = (await approvedResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var approvalResponse = await _client.PostAsync($"/api/leave-requests/{approvedId}/approve", null);
+        Assert.Equal(HttpStatusCode.OK, approvalResponse.StatusCode);
+
+        decimal earnedHoursBeforeScheduleChange;
+        using (var preChangeScope = _factory.Services.CreateScope())
+        {
+            earnedHoursBeforeScheduleChange = await preChangeScope.ServiceProvider
+                .GetRequiredService<AppDbContext>().HolidayBalances
+                .Where(x => x.Id == account.Id)
+                .Select(x => x.EarnedHours)
+                .FirstAsync();
+        }
+
         var update = await _client.PutAsJsonAsync($"/api/auth/users/{employee.Id}", new
         {
-            workSchedule = Weekdays("08:00", "12:00")
+            workSchedule = new Dictionary<DayOfWeek, DailyScheduleDto>
+            {
+                [DayOfWeek.Monday] = new() { From = "08:00", To = "12:00" },
+                [DayOfWeek.Tuesday] = new() { From = "08:00", To = "12:00" },
+                [DayOfWeek.Wednesday] = new() { From = "08:00", To = "12:00" }
+            }
         });
         Assert.Equal(HttpStatusCode.OK, update.StatusCode);
 
         using (var convertedScope = _factory.Services.CreateScope())
         {
-            var convertedAccount = await convertedScope.ServiceProvider
-                .GetRequiredService<AppDbContext>().HolidayBalances.FirstAsync(x => x.Id == account.Id);
-            Assert.Equal(20m, convertedAccount.EarnedHours);
+            var convertedDb = convertedScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var convertedAccount = await convertedDb.HolidayBalances.FirstAsync(x => x.Id == account.Id);
+            Assert.Equal(
+                decimal.Round(8m + (earnedHoursBeforeScheduleChange - 8m) * 12m / 40m, 2),
+                convertedAccount.EarnedHours);
+            Assert.Equal(4m, convertedAccount.UsedHours);
+            var pendingRequest = await convertedDb.LeaveRequests.FirstAsync(x => x.Id == pendingId);
+            var approvedRequest = await convertedDb.LeaveRequests.FirstAsync(x => x.Id == approvedId);
+            Assert.Equal(4m, pendingRequest.RequestedHours);
+            Assert.Equal(4m, approvedRequest.RequestedHours);
+            Assert.Contains(await convertedDb.HolidayTransactions
+                    .Where(x => x.LeaveRequestId == approvedId
+                        && x.TransactionType == HolidayTransactionType.Adjustment)
+                    .ToListAsync(),
+                x => x.Units == -4m);
         }
 
         _client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", employeeToken);
-        var monday = today.AddDays(((int)DayOfWeek.Monday - (int)today.DayOfWeek + 7) % 7);
-        if (monday <= today)
-            monday = monday.AddDays(7);
+        var monday = pendingDate.AddDays(14);
         var requestResponse = await _client.PostAsJsonAsync("/api/leave-requests", new
         {
             accountId = account.Id,
@@ -607,8 +775,8 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
 
         Assert.Equal(HttpStatusCode.Created, requestResponse.StatusCode);
         var request = await requestResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        Assert.Equal(20m, request.GetProperty("requestedHours").GetDecimal());
-        Assert.Equal(5m, request.GetProperty("requestedDays").GetDecimal());
+        Assert.Equal(12m, request.GetProperty("requestedHours").GetDecimal());
+        Assert.Equal(3m, request.GetProperty("requestedDays").GetDecimal());
         using var updatedScope = _factory.Services.CreateScope();
         var updatedAccount = await updatedScope.ServiceProvider
             .GetRequiredService<AppDbContext>().HolidayBalances.FirstAsync(x => x.Id == account.Id);

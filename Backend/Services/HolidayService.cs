@@ -19,7 +19,7 @@ public class HolidayService : IHolidayService
     public async Task<decimal> CalculateHoursAsync(Guid userId, DateOnly startDate, DateOnly endDate)
         => (await CalculateLeaveDurationAsync(userId, startDate, endDate)).Hours;
 
-    private async Task<(decimal Hours, decimal Days)> CalculateLeaveDurationAsync(
+    public async Task<(decimal Hours, decimal Days)> CalculateLeaveDurationAsync(
         Guid userId,
         DateOnly startDate,
         DateOnly endDate)
@@ -104,7 +104,8 @@ public class HolidayService : IHolidayService
                     continue;
                 }
 
-                var rate = await GetMonthlyAccrualDaysAsync(balance.AccountType, month);
+                var rate = await GetMonthlyAccrualDaysAsync(
+                    balance.AccountType, balance.EarningPeriodStart);
                 var averageDayHours = await GetAverageScheduledDayHoursAsync(userId, month);
                 var averageWeeklyHours = await GetAverageScheduledWeekHoursAsync(userId, month);
                 if (averageDayHours <= 0)
@@ -168,7 +169,8 @@ public class HolidayService : IHolidayService
             }
             else
             {
-                var rate = await GetMonthlyAccrualDaysAsync(balance.AccountType, month);
+                var rate = await GetMonthlyAccrualDaysAsync(
+                    balance.AccountType, balance.EarningPeriodStart);
                 var averageDayHours = await GetAverageScheduledDayHoursAsync(userId, month);
                 var averageWeeklyHours = await GetAverageScheduledWeekHoursAsync(userId, month);
                 if (averageDayHours <= 0)
@@ -184,10 +186,12 @@ public class HolidayService : IHolidayService
 
     public async Task<LeaveRequest> CreateHolidayAsync(Guid userId, Guid accountId, DateOnly startDate, DateOnly endDate)
     {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (startDate < today)
+            throw new ArgumentException("Holiday requests cannot include past dates.");
         if (startDate > endDate)
             throw new ArgumentException("StartDate must be before or equal to EndDate.");
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         await EnsureAccrualsAsync(userId, today);
 
         await using var transaction = await _db.BeginTransactionAsync();
