@@ -194,6 +194,234 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Monthly_entitlement_scales_with_weekly_hours_for_full_time_and_part_time_schedules()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var employmentStart = new DateOnly(2027, 1, 1);
+        var fullTimeResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Full-time accrual employee",
+            email = $"full-time-accrual-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            employmentStartDate = employmentStart,
+            workSchedule = Weekdays("08:00", "15:24")
+        });
+        var partTimeSchedule = new Dictionary<DayOfWeek, DailyScheduleDto>
+        {
+            [DayOfWeek.Monday] = new() { From = "08:00", To = "15:24" },
+            [DayOfWeek.Tuesday] = new() { From = "08:00", To = "15:24" },
+            [DayOfWeek.Wednesday] = new() { From = "08:00", To = "15:24" }
+        };
+        var partTimeResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Part-time accrual employee",
+            email = $"part-time-accrual-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            employmentStartDate = employmentStart,
+            workSchedule = partTimeSchedule
+        });
+
+        Assert.Equal(HttpStatusCode.Created, fullTimeResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, partTimeResponse.StatusCode);
+        var fullTimeId = (await fullTimeResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        var partTimeId = (await partTimeResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+            await holidays.EnsureAccrualsAsync(fullTimeId, new DateOnly(2027, 12, 31));
+            await holidays.EnsureAccrualsAsync(partTimeId, new DateOnly(2027, 12, 31));
+        }
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var db = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var fullTimeAnnualHours = await db.HolidayBalances
+            .Where(x => x.UserId == fullTimeId && x.AccountType == HolidayAccountType.Weeks1To5)
+            .SumAsync(x => x.EarnedHours);
+        var partTimeAnnualHours = await db.HolidayBalances
+            .Where(x => x.UserId == partTimeId && x.AccountType == HolidayAccountType.Weeks1To5)
+            .SumAsync(x => x.EarnedHours);
+        Assert.InRange(fullTimeAnnualHours, 184.9m, 185.1m);
+        Assert.InRange(partTimeAnnualHours, 110.9m, 111.1m);
+    }
+
+    [Fact]
+    public async Task User_creation_rejects_empty_or_invalid_schedules_without_writing_any_records()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var emptyScheduleEmail = $"empty-schedule-{Guid.NewGuid():N}@example.com";
+        var emptySchedule = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Empty schedule employee",
+            email = emptyScheduleEmail,
+            password = "test-password-long",
+            role = "employee",
+            workSchedule = new Dictionary<DayOfWeek, DailyScheduleDto>()
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, emptySchedule.StatusCode);
+
+        var invalidScheduleEmail = $"invalid-schedule-{Guid.NewGuid():N}@example.com";
+        var invalidSchedule = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Invalid schedule employee",
+            email = invalidScheduleEmail,
+            password = "test-password-long",
+            role = "employee",
+            workSchedule = new Dictionary<DayOfWeek, DailyScheduleDto>
+            {
+                [DayOfWeek.Monday] = new() { From = "not-a-time", To = "17:00" }
+            }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidSchedule.StatusCode);
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.False(await db.Users.AnyAsync(x =>
+            x.Email == emptyScheduleEmail || x.Email == invalidScheduleEmail));
+        Assert.False(await db.WorkScheduleEntries.AnyAsync(x =>
+            db.Users.Any(user => user.Id == x.UserId
+                && (user.Email == emptyScheduleEmail || user.Email == invalidScheduleEmail))));
+        Assert.False(await db.HolidayBalances.AnyAsync(x =>
+            db.Users.Any(user => user.Id == x.UserId
+                && (user.Email == emptyScheduleEmail || user.Email == invalidScheduleEmail))));
+    }
+
+    [Fact]
+    public async Task Overlapping_holidays_are_rejected_across_accounts_but_transfers_and_cancellations_do_not_block_them()
+    {
+        User employee;
+        HolidayBalance weeks1To5;
+        HolidayBalance week6;
+        string employeeToken;
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var holidayDate = today.AddMonths(6);
+        while (holidayDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            holidayDate = holidayDate.AddDays(1);
+        var nonHolidayDate = holidayDate.AddDays(14);
+        while (nonHolidayDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            nonHolidayDate = nonHolidayDate.AddDays(1);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            employee = new User
+            {
+                FullName = "Overlap test employee",
+                Email = $"overlap-{Guid.NewGuid():N}@example.com",
+                PasswordHash = "unused",
+                Role = "employee",
+                EmploymentStartDate = today.AddYears(-1)
+            };
+            await db.InsertAsync(employee);
+            employeeToken = scope.ServiceProvider.GetRequiredService<ITokenService>()
+                .GenerateToken(employee);
+            foreach (var day in new[]
+                     {
+                         DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday,
+                         DayOfWeek.Thursday, DayOfWeek.Friday
+                     })
+            {
+                await db.InsertAsync(new WorkScheduleEntry
+                {
+                    UserId = employee.Id,
+                    DayOfWeek = day,
+                    StartTime = new TimeOnly(8, 0),
+                    EndTime = new TimeOnly(16, 0),
+                    EffectiveFrom = employee.EmploymentStartDate
+                });
+            }
+
+            var currentPeriods = new[]
+            {
+                HolidayBalancePeriods.ForDate(employee.Id, HolidayAccountType.Weeks1To5, today),
+                HolidayBalancePeriods.ForDate(employee.Id, HolidayAccountType.Week6, today)
+            };
+            weeks1To5 = currentPeriods.Single(x => x.AccountType == HolidayAccountType.Weeks1To5);
+            week6 = currentPeriods.Single(x => x.AccountType == HolidayAccountType.Week6);
+            weeks1To5.EarnedHours = 200;
+            week6.EarnedHours = 200;
+            await db.InsertAsync(weeks1To5);
+            await db.InsertAsync(week6);
+
+            await db.InsertAsync(new LeaveRequest
+            {
+                UserId = employee.Id,
+                AccountType = HolidayAccountType.Weeks1To5,
+                RequestType = LeaveRequestType.Holiday,
+                StartDate = holidayDate,
+                EndDate = holidayDate,
+                RequestedHours = 8,
+                Status = LeaveRequestStatus.Pending
+            });
+            await db.InsertAsync(new LeaveRequest
+            {
+                UserId = employee.Id,
+                AccountType = HolidayAccountType.Weeks1To5,
+                RequestType = LeaveRequestType.Holiday,
+                StartDate = holidayDate.AddDays(7),
+                EndDate = holidayDate.AddDays(7),
+                RequestedHours = 8,
+                Status = LeaveRequestStatus.Approved
+            });
+            await db.InsertAsync(new LeaveRequest
+            {
+                UserId = employee.Id,
+                AccountType = HolidayAccountType.Weeks1To5,
+                RequestType = LeaveRequestType.Transfer,
+                StartDate = nonHolidayDate,
+                EndDate = nonHolidayDate,
+                RequestedHours = 1,
+                Status = LeaveRequestStatus.Pending
+            });
+            await db.InsertAsync(new LeaveRequest
+            {
+                UserId = employee.Id,
+                AccountType = HolidayAccountType.Weeks1To5,
+                RequestType = LeaveRequestType.Cancellation,
+                StartDate = nonHolidayDate,
+                EndDate = nonHolidayDate,
+                RequestedHours = 1,
+                Status = LeaveRequestStatus.Pending
+            });
+        }
+
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", employeeToken);
+        var sameAccountOverlap = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = weeks1To5.Id,
+            startDate = holidayDate,
+            endDate = holidayDate,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        var crossAccountOverlap = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = week6.Id,
+            startDate = holidayDate.AddDays(7),
+            endDate = holidayDate.AddDays(7),
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        var nonHolidayOverlap = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = weeks1To5.Id,
+            startDate = nonHolidayDate,
+            endDate = nonHolidayDate,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, sameAccountOverlap.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, crossAccountOverlap.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, nonHolidayOverlap.StatusCode);
+    }
+
+    [Fact]
     public async Task Employee_schedule_can_be_updated_repeatedly_on_creation_day_and_history_is_current()
     {
         var adminToken = await GetAdminTokenAsync();

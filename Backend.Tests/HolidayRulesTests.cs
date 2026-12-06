@@ -277,6 +277,54 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
             x.LeaveRequestId == requestId && x.TransactionType == HolidayTransactionType.Usage));
     }
 
+    [Fact]
+    public async Task Parallel_approvals_of_different_holidays_atomically_apply_both_balance_updates()
+    {
+        var (_, employeeToken, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", employeeToken);
+        var firstDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+        while (firstDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            firstDate = firstDate.AddDays(1);
+        var secondDate = firstDate.AddDays(7);
+        var firstRequest = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = accounts[0].Id,
+            startDate = firstDate,
+            endDate = firstDate,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        var secondRequest = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = accounts[0].Id,
+            startDate = secondDate,
+            endDate = secondDate,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        Assert.Equal(HttpStatusCode.Created, firstRequest.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, secondRequest.StatusCode);
+        var firstId = (await firstRequest.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("id").GetGuid();
+        var secondId = (await secondRequest.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("id").GetGuid();
+
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await GetReviewerTokenAsync());
+        var approvals = await Task.WhenAll(
+            _client.PostAsync($"/api/leave-requests/{firstId}/approve", null),
+            _client.PostAsync($"/api/leave-requests/{secondId}/approve", null));
+        Assert.All(approvals, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var balance = await db.HolidayBalances.FirstAsync(x => x.Id == accounts[0].Id);
+        Assert.Equal(16m, balance.UsedHours);
+        Assert.Equal(2, await db.HolidayTransactions.CountAsync(x =>
+            (x.LeaveRequestId == firstId || x.LeaveRequestId == secondId)
+            && x.TransactionType == HolidayTransactionType.Usage));
+    }
+
     private async Task<decimal> GetFutureRemainingAsync(DateOnly date, string accountName)
     {
         var response = await _client.GetAsync($"/api/holiday-accounts/future-balance?date={date:yyyy-MM-dd}");

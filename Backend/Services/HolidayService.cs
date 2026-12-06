@@ -106,11 +106,12 @@ public class HolidayService : IHolidayService
 
                 var rate = await GetMonthlyAccrualDaysAsync(balance.AccountType, month);
                 var averageDayHours = await GetAverageScheduledDayHoursAsync(userId, month);
+                var averageWeeklyHours = await GetAverageScheduledWeekHoursAsync(userId, month);
                 if (averageDayHours <= 0)
                     throw new InvalidOperationException($"No working schedule exists for {month:yyyy-MM}.");
 
                 var earnedHours = CalculateMonthlyAccrualHours(
-                    rate, averageDayHours, month, user.EmploymentStartDate, balance.EarningPeriodStart);
+                    rate, averageWeeklyHours, month, user.EmploymentStartDate, balance.EarningPeriodStart);
                 await using var transaction = await _db.BeginTransactionAsync();
                 await _db.InsertAsync(new MonthlyAccrual
                 {
@@ -169,10 +170,11 @@ public class HolidayService : IHolidayService
             {
                 var rate = await GetMonthlyAccrualDaysAsync(balance.AccountType, month);
                 var averageDayHours = await GetAverageScheduledDayHoursAsync(userId, month);
+                var averageWeeklyHours = await GetAverageScheduledWeekHoursAsync(userId, month);
                 if (averageDayHours <= 0)
                     throw new InvalidOperationException($"No working schedule exists for {month:yyyy-MM}.");
                 earnedHours += CalculateMonthlyAccrualHours(
-                    rate, averageDayHours, month, user.EmploymentStartDate, balance.EarningPeriodStart);
+                    rate, averageWeeklyHours, month, user.EmploymentStartDate, balance.EarningPeriodStart);
             }
             month = month.AddMonths(1);
         }
@@ -198,6 +200,15 @@ public class HolidayService : IHolidayService
             throw new KeyNotFoundException("Holiday account not found.");
         if (balance.UsagePeriodStart > startDate || balance.UsagePeriodEnd < endDate)
             throw new InvalidOperationException("The selected account is not valid for the requested dates.");
+
+        var overlapsExistingHoliday = await _db.LeaveRequests.AnyAsync(x =>
+            x.UserId == userId
+            && x.RequestType == LeaveRequestType.Holiday
+            && (x.Status == LeaveRequestStatus.Pending || x.Status == LeaveRequestStatus.Approved)
+            && x.StartDate <= endDate
+            && x.EndDate >= startDate);
+        if (overlapsExistingHoliday)
+            throw new ArgumentException("The requested dates overlap another pending or approved holiday.");
 
         var (requestedHours, requestedDays) =
             await CalculateLeaveDurationAsync(userId, startDate, endDate);
@@ -368,12 +379,12 @@ public class HolidayService : IHolidayService
 
     private static decimal CalculateMonthlyAccrualHours(
         decimal monthlyAccrualDays,
-        decimal averageDayHours,
+        decimal averageWeeklyHours,
         DateOnly month,
         DateOnly employmentStartDate,
         DateOnly earningPeriodStart)
     {
-        var earnedHours = monthlyAccrualDays * averageDayHours;
+        var earnedHours = monthlyAccrualDays * 7.4m * (averageWeeklyHours / 37m);
         var firstEligibleDate = employmentStartDate > earningPeriodStart
             ? employmentStartDate
             : earningPeriodStart;
@@ -385,6 +396,41 @@ public class HolidayService : IHolidayService
         }
 
         return decimal.Round(earnedHours, 2, MidpointRounding.AwayFromZero);
+    }
+
+    private async Task<decimal> GetAverageScheduledWeekHoursAsync(Guid userId, DateOnly month)
+    {
+        var monthStart = month;
+        var monthEnd = month.AddMonths(1).AddDays(-1);
+        var schedules = await _db.WorkScheduleEntries
+            .Where(x => x.UserId == userId
+                && x.EffectiveFrom <= monthEnd
+                && (x.EffectiveTo == null || x.EffectiveTo >= monthStart))
+            .ToListAsync();
+        var hoursByDay = new Dictionary<DayOfWeek, (decimal Hours, int Occurrences)>();
+        for (var date = monthStart; date <= monthEnd; date = date.AddDays(1))
+        {
+            if (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+                continue;
+
+            var schedule = schedules
+                .Where(x => x.DayOfWeek == date.DayOfWeek
+                    && x.EffectiveFrom <= date
+                    && (x.EffectiveTo == null || x.EffectiveTo >= date))
+                .OrderByDescending(x => x.EffectiveFrom)
+                .FirstOrDefault();
+            if (schedule == null)
+                continue;
+
+            var dayHours = (decimal)(schedule.EndTime - schedule.StartTime).TotalHours;
+            var current = hoursByDay.GetValueOrDefault(date.DayOfWeek);
+            hoursByDay[date.DayOfWeek] = (current.Hours + dayHours, current.Occurrences + 1);
+        }
+
+        return decimal.Round(
+            hoursByDay.Values.Sum(x => x.Hours / x.Occurrences),
+            2,
+            MidpointRounding.AwayFromZero);
     }
 
     private async Task<bool> GetBooleanRuleAsync(string key, DateOnly effectiveDate, bool fallback)
@@ -594,8 +640,15 @@ public class HolidayService : IHolidayService
                 && x.UsagePeriodStart <= original.StartDate && x.UsagePeriodEnd >= original.EndDate);
             if (originalBalance != null)
             {
-                originalBalance.UsedHours = Math.Max(0, originalBalance.UsedHours - original.RequestedHours);
-                await _db.UpdateAsync(originalBalance);
+                var updated = await _db.HolidayBalances
+                    .Where(x => x.Id == originalBalance.Id)
+                    .Set(x => x.UsedHours,
+                        x => x.UsedHours >= original.RequestedHours
+                            ? x.UsedHours - original.RequestedHours
+                            : 0m)
+                    .UpdateAsync();
+                if (updated != 1)
+                    throw new InvalidOperationException("The holiday balance could not be restored.");
                 await _db.InsertAsync(new HolidayTransaction
                 {
                     HolidayBalanceId = originalBalance.Id,
@@ -617,11 +670,17 @@ public class HolidayService : IHolidayService
             if (balance == null)
                 throw new InvalidOperationException("No matching holiday balance.");
 
-            if (request.RequestType == LeaveRequestType.Holiday)
-                balance.UsedHours += request.RequestedHours;
-            else
-                balance.TransferredHours += request.RequestedHours;
-            await _db.UpdateAsync(balance);
+            var balanceUpdated = request.RequestType == LeaveRequestType.Holiday
+                ? await _db.HolidayBalances
+                    .Where(x => x.Id == balance.Id)
+                    .Set(x => x.UsedHours, x => x.UsedHours + request.RequestedHours)
+                    .UpdateAsync()
+                : await _db.HolidayBalances
+                    .Where(x => x.Id == balance.Id)
+                    .Set(x => x.TransferredHours, x => x.TransferredHours + request.RequestedHours)
+                    .UpdateAsync();
+            if (balanceUpdated != 1)
+                throw new InvalidOperationException("The holiday balance could not be updated.");
 
             await _db.InsertAsync(new HolidayTransaction
             {
@@ -646,21 +705,19 @@ public class HolidayService : IHolidayService
                     && x.EarningYear == nextEarningYear);
                 if (nextBalance == null)
                 {
-                    nextBalance = new HolidayBalance
-                    {
-                        UserId = balance.UserId,
-                        AccountType = balance.AccountType,
-                        EarningYear = nextEarningYear,
-                        EarningPeriodStart = balance.EarningPeriodStart.AddYears(1),
-                        EarningPeriodEnd = balance.EarningPeriodEnd.AddYears(1),
-                        UsagePeriodStart = balance.UsagePeriodStart.AddYears(1),
-                        UsagePeriodEnd = balance.UsagePeriodEnd.AddYears(1)
-                    };
+                    nextBalance = HolidayBalancePeriods.ForDate(
+                        balance.UserId,
+                        balance.AccountType,
+                        balance.EarningPeriodEnd.AddDays(1));
                     await _db.InsertAsync(nextBalance);
                 }
 
-                nextBalance.EarnedHours += request.RequestedHours;
-                await _db.UpdateAsync(nextBalance);
+                var nextBalanceUpdated = await _db.HolidayBalances
+                    .Where(x => x.Id == nextBalance.Id)
+                    .Set(x => x.EarnedHours, x => x.EarnedHours + request.RequestedHours)
+                    .UpdateAsync();
+                if (nextBalanceUpdated != 1)
+                    throw new InvalidOperationException("The next holiday balance could not be updated.");
                 await _db.InsertAsync(new HolidayTransaction
                 {
                     HolidayBalanceId = nextBalance.Id,

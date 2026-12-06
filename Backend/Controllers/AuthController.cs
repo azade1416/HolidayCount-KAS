@@ -119,6 +119,24 @@ public class AuthController : ControllerBase
             return BadRequest(new { message = "Invalid role specified. Allowed roles: employee, accountant, admin" });
         }
 
+        var parsedSchedule = new Dictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)>();
+        if (targetRole == "employee")
+        {
+            if (dto.WorkSchedule == null
+                || !dto.WorkSchedule.Keys.Any(day => day is not DayOfWeek.Saturday and not DayOfWeek.Sunday))
+                return BadRequest(new { message = "At least one weekday work schedule is required." });
+
+            foreach (var item in dto.WorkSchedule)
+            {
+                if (!Enum.IsDefined(item.Key)
+                    || !TimeOnly.TryParse(item.Value.From, out var start)
+                    || !TimeOnly.TryParse(item.Value.To, out var end)
+                    || start >= end)
+                    return BadRequest(new { message = "The work schedule is invalid." });
+                parsedSchedule[item.Key] = (start, end);
+            }
+        }
+
         string passwordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password);
         var user = new User
         {
@@ -130,9 +148,10 @@ public class AuthController : ControllerBase
             EmploymentStartDate = dto.EmploymentStartDate ?? DateOnly.FromDateTime(DateTime.UtcNow)
         };
 
+        await using var transaction = await _context.BeginTransactionAsync();
         await _context.InsertAsync(user);
-
-        await InsertScheduleAsync(user, dto.WorkSchedule);
+        await InsertScheduleAsync(user, parsedSchedule);
+        await transaction.CommitAsync();
         return StatusCode(201, new { message = "User created successfully", id = user.Id, email = user.Email, role = user.Role });
     }
     
@@ -210,24 +229,21 @@ public class AuthController : ControllerBase
         return Ok(new { message = "User deleted successfully" });
     }
 
-    private async Task InsertScheduleAsync(User user, Dictionary<DayOfWeek, DailyScheduleDto> schedule)
+    private async Task InsertScheduleAsync(
+        User user,
+        Dictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)> schedule)
     {
         if (user.Role != "employee") return;
 
         foreach (var item in schedule)
         {
-            if (!TimeOnly.TryParse(item.Value.From, out var start)
-                || !TimeOnly.TryParse(item.Value.To, out var end)
-                || start >= end)
-                throw new ArgumentException("Invalid working schedule.");
-
             await _context.InsertAsync(new WorkScheduleEntry
             {
                 Id = Guid.NewGuid(),
                 UserId = user.Id,
                 DayOfWeek = item.Key,
-                StartTime = start,
-                EndTime = end,
+                StartTime = item.Value.Start,
+                EndTime = item.Value.End,
                 EffectiveFrom = user.EmploymentStartDate
             });
         }
