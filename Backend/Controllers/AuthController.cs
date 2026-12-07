@@ -7,7 +7,9 @@ using LinqToDB;
 using LinqToDB.Async;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Npgsql;
 using ITokenService = Backend.Services.ITokenService;
+using IHolidayService = Backend.Services.IHolidayService;
 
 namespace Backend.Controllers;
 
@@ -17,11 +19,16 @@ public class AuthController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ITokenService _authService;
+    private readonly IHolidayService _holidays;
 
-    public AuthController(AppDbContext context, ITokenService tokenService)
+    public AuthController(
+        AppDbContext context,
+        ITokenService tokenService,
+        IHolidayService holidays)
     {
         _context = context;
         _authService = tokenService;
+        _holidays = holidays;
     }
     
     [HttpPost("login")]
@@ -118,6 +125,27 @@ public class AuthController : ControllerBase
         {
             return BadRequest(new { message = "Invalid role specified. Allowed roles: employee, accountant, admin" });
         }
+        if (targetRole is "accountant" or "admin"
+            && await _context.Users.AnyAsync(user => user.Role == targetRole))
+            return BadRequest(new { message = $"A {targetRole} account already exists." });
+
+        var parsedSchedule = new Dictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)>();
+        if (targetRole == "employee")
+        {
+            if (dto.WorkSchedule == null
+                || !dto.WorkSchedule.Keys.Any(day => day is not DayOfWeek.Saturday and not DayOfWeek.Sunday))
+                return BadRequest(new { message = "At least one weekday work schedule is required." });
+
+            foreach (var item in dto.WorkSchedule)
+            {
+                if (!Enum.IsDefined(item.Key)
+                    || !TimeOnly.TryParse(item.Value.From, out var start)
+                    || !TimeOnly.TryParse(item.Value.To, out var end)
+                    || start >= end)
+                    return BadRequest(new { message = "The work schedule is invalid." });
+                parsedSchedule[item.Key] = (start, end);
+            }
+        }
 
         string passwordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password);
         var user = new User
@@ -126,12 +154,24 @@ public class AuthController : ControllerBase
             Email = dto.Email,
             PasswordHash = passwordHash,
             Role = targetRole,
-            EmploymentType = dto.EmploymentType
+            EmploymentType = dto.EmploymentType,
+            EmploymentStartDate = dto.EmploymentStartDate ?? DateOnly.FromDateTime(DateTime.UtcNow)
         };
 
-        await _context.InsertAsync(user);
+        try
+        {
+            await using var transaction = await _context.BeginTransactionAsync();
+            await _context.InsertAsync(user);
+            await InsertScheduleAsync(user, parsedSchedule);
+            await transaction.CommitAsync();
+        }
+        catch (PostgresException ex) when (
+            ex.SqlState == PostgresErrorCodes.UniqueViolation
+            && ex.ConstraintName is "UX_Users_SingleAccountant" or "UX_Users_SingleAdmin")
+        {
+            return BadRequest(new { message = $"A {targetRole} account already exists." });
+        }
 
-        await InsertScheduleAsync(user, dto.WorkSchedule);
         return StatusCode(201, new { message = "User created successfully", id = user.Id, email = user.Email, role = user.Role });
     }
     
@@ -209,42 +249,29 @@ public class AuthController : ControllerBase
         return Ok(new { message = "User deleted successfully" });
     }
 
-    private async Task InsertScheduleAsync(User user, Dictionary<DayOfWeek, DailyScheduleDto> schedule)
+    private async Task InsertScheduleAsync(
+        User user,
+        Dictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)> schedule)
     {
         if (user.Role != "employee") return;
 
         foreach (var item in schedule)
         {
-            if (!TimeOnly.TryParse(item.Value.From, out var start)
-                || !TimeOnly.TryParse(item.Value.To, out var end)
-                || start >= end)
-                throw new ArgumentException("Invalid working schedule.");
-
             await _context.InsertAsync(new WorkScheduleEntry
             {
                 Id = Guid.NewGuid(),
                 UserId = user.Id,
                 DayOfWeek = item.Key,
-                StartTime = start,
-                EndTime = end,
-                EffectiveFrom = DateOnly.FromDateTime(DateTime.UtcNow)
+                StartTime = item.Value.Start,
+                EndTime = item.Value.End,
+                EffectiveFrom = user.EmploymentStartDate
             });
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         foreach (var accountType in new[] { HolidayAccountType.Weeks1To5, HolidayAccountType.Week6 })
         {
-            await _context.InsertAsync(new HolidayBalance
-            {
-                Id = Guid.NewGuid(),
-                UserId = user.Id,
-                AccountType = accountType,
-                EarningYear = today.Year,
-                EarningPeriodStart = new DateOnly(today.Year, 9, 1),
-                EarningPeriodEnd = new DateOnly(today.Year + 1, 8, 31),
-                UsagePeriodStart = new DateOnly(today.Year, 9, 1),
-                UsagePeriodEnd = new DateOnly(today.Year + 1, 12, 31)
-            });
+            await _context.InsertAsync(
+                HolidayBalancePeriods.ForDate(user.Id, accountType, user.EmploymentStartDate));
         }
     }
 
@@ -265,27 +292,46 @@ public class AuthController : ControllerBase
         var oldEntries = await _context.WorkScheduleEntries
             .Where(x => x.UserId == user.Id && (x.EffectiveTo == null || x.EffectiveTo >= today))
             .ToListAsync();
+        var futureHolidayRequests = await _context.LeaveRequests
+            .Where(x => x.UserId == user.Id
+                && x.RequestType == LeaveRequestType.Holiday
+                && (x.Status == LeaveRequestStatus.Pending || x.Status == LeaveRequestStatus.Approved)
+                && x.EndDate >= today)
+            .ToListAsync();
+        var priorFutureDurations = new Dictionary<Guid, (decimal Hours, decimal Days)>();
+        foreach (var request in futureHolidayRequests)
+        {
+            var futureStart = request.StartDate < today ? today : request.StartDate;
+            priorFutureDurations[request.Id] = await _holidays.CalculateLeaveDurationAsync(
+                user.Id, futureStart, request.EndDate);
+        }
         var previousJson = System.Text.Json.JsonSerializer.Serialize(oldEntries.Select(x => new
         {
             day = x.DayOfWeek,
             from = x.StartTime.ToString("HH:mm", CultureInfo.InvariantCulture),
             to = x.EndTime.ToString("HH:mm", CultureInfo.InvariantCulture)
         }));
-        var oldAverageDayHours = oldEntries
+        var oldCurrentDayHours = oldEntries
             .Where(x => x.EffectiveFrom <= today
                 && x.DayOfWeek is not DayOfWeek.Saturday and not DayOfWeek.Sunday)
             .GroupBy(x => x.DayOfWeek)
             .Select(group => group.OrderByDescending(x => x.EffectiveFrom).First())
             .Select(x => (decimal)(x.EndTime - x.StartTime).TotalHours)
-            .DefaultIfEmpty(0)
-            .Average();
-        var newWeekdaySchedules = parsedSchedule
-            .Where(x => x.Key is not DayOfWeek.Saturday and not DayOfWeek.Sunday)
-            .Select(x => x.Value)
             .ToArray();
-        var newAverageDayHours = newWeekdaySchedules.Length == 0
-            ? 0
-            : newWeekdaySchedules.Average(x => (decimal)(x.End - x.Start).TotalHours);
+        var newCurrentDayHours = parsedSchedule
+            .Where(x => x.Key is not DayOfWeek.Saturday and not DayOfWeek.Sunday)
+            .Select(x => (decimal)(x.Value.End - x.Value.Start).TotalHours)
+            .ToArray();
+        var oldAverageDayHours = oldCurrentDayHours.Length == 0 ? 0 : oldCurrentDayHours.Average();
+        var newAverageDayHours = newCurrentDayHours.Length == 0 ? 0 : newCurrentDayHours.Average();
+        var balancesBeforeConversion = await _context.HolidayBalances
+            .Where(x => x.UserId == user.Id)
+            .ToListAsync();
+        var remainingDaysByBalanceId = oldAverageDayHours <= 0
+            ? new Dictionary<Guid, decimal>()
+            : balancesBeforeConversion.ToDictionary(
+                x => x.Id,
+                x => (x.EarnedHours - x.UsedHours - x.TransferredHours) / oldAverageDayHours);
         var sameDayChange = await _context.ScheduleChanges
             .Where(x => x.UserId == user.Id && x.EffectiveFrom == today)
             .OrderByDescending(x => x.CreatedAtUtc)
@@ -344,33 +390,91 @@ public class AuthController : ControllerBase
             await _context.UpdateAsync(sameDayChange);
         }
 
+        foreach (var request in futureHolidayRequests)
+        {
+            var futureStart = request.StartDate < today ? today : request.StartDate;
+            var updatedFutureDuration = await _holidays.CalculateLeaveDurationAsync(
+                user.Id, futureStart, request.EndDate);
+            var historicalHours = request.StartDate < today
+                ? Math.Max(0, request.RequestedHours - priorFutureDurations[request.Id].Hours)
+                : 0;
+            var historicalDays = request.StartDate < today
+                ? Math.Max(0, request.RequestedDays - priorFutureDurations[request.Id].Days)
+                : 0;
+            var updatedHours = decimal.Round(
+                historicalHours + updatedFutureDuration.Hours, 2, MidpointRounding.AwayFromZero);
+            var updatedDays = decimal.Round(
+                historicalDays + updatedFutureDuration.Days, 2, MidpointRounding.AwayFromZero);
+            var difference = updatedHours - request.RequestedHours;
+            if (difference == 0 && updatedDays == request.RequestedDays)
+                continue;
+
+            if (difference != 0 && request.Status == LeaveRequestStatus.Approved)
+            {
+                var account = await _context.HolidayBalances.FirstOrDefaultAsync(x =>
+                    x.UserId == user.Id
+                    && x.AccountType == request.AccountType
+                    && x.UsagePeriodStart <= request.StartDate
+                    && x.UsagePeriodEnd >= request.EndDate);
+                if (account == null)
+                    throw new InvalidOperationException(
+                        $"No holiday account exists for approved request {request.Id}.");
+
+                var balanceUpdated = await _context.HolidayBalances
+                    .Where(x => x.Id == account.Id && x.UsedHours + difference >= 0)
+                    .Set(x => x.UsedHours, x => x.UsedHours + difference)
+                    .UpdateAsync();
+                if (balanceUpdated != 1)
+                    throw new InvalidOperationException(
+                        $"The holiday balance for request {request.Id} could not be updated.");
+
+                await _context.InsertAsync(new HolidayTransaction
+                {
+                    HolidayBalanceId = account.Id,
+                    TransactionType = HolidayTransactionType.Adjustment,
+                    TransactionDate = today,
+                    Units = difference,
+                    LeaveRequestId = request.Id,
+                    Notes = "Future approved holiday repriced after a work schedule change."
+                });
+            }
+
+            request.RequestedHours = updatedHours;
+            request.RequestedDays = updatedDays;
+            await _context.UpdateAsync(request);
+        }
+
         if (oldAverageDayHours > 0 && newAverageDayHours > 0)
         {
-            var balances = await _context.HolidayBalances
-                .Where(x => x.UserId == user.Id)
-                .ToListAsync();
-            foreach (var balance in balances)
+            foreach (var originalBalance in balancesBeforeConversion)
             {
-                var previousRemainingHours =
-                    balance.EarnedHours - balance.UsedHours - balance.TransferredHours;
-                var convertedRemainingHours = decimal.Round(
-                    previousRemainingHours / oldAverageDayHours * newAverageDayHours,
+                var targetRemainingHours = decimal.Round(
+                    remainingDaysByBalanceId[originalBalance.Id] * newAverageDayHours,
                     2,
                     MidpointRounding.AwayFromZero);
-                var previousEarnedHours = balance.EarnedHours;
-                balance.EarnedHours = balance.UsedHours + balance.TransferredHours + convertedRemainingHours;
-                await _context.UpdateAsync(balance);
+                var latestBalance = await _context.HolidayBalances
+                    .FirstAsync(x => x.Id == originalBalance.Id);
+                var convertedEarnedHours =
+                    latestBalance.UsedHours + latestBalance.TransferredHours + targetRemainingHours;
+                var adjustmentHours = convertedEarnedHours - latestBalance.EarnedHours;
+                var updated = await _context.HolidayBalances
+                    .Where(x => x.Id == originalBalance.Id)
+                    .Set(x => x.EarnedHours,
+                        x => x.UsedHours + x.TransferredHours + targetRemainingHours)
+                    .UpdateAsync();
+                if (updated != 1)
+                    throw new InvalidOperationException(
+                        $"Holiday balance {originalBalance.Id} could not be converted.");
 
-                var adjustmentHours = balance.EarnedHours - previousEarnedHours;
                 if (adjustmentHours != 0)
                 {
                     await _context.InsertAsync(new HolidayTransaction
                     {
-                        HolidayBalanceId = balance.Id,
+                        HolidayBalanceId = originalBalance.Id,
                         TransactionType = HolidayTransactionType.Adjustment,
                         TransactionDate = today,
                         Units = adjustmentHours,
-                        Notes = $"Remaining holiday converted from {oldAverageDayHours:0.##} to {newAverageDayHours:0.##} hours per workday."
+                        Notes = $"Remaining holiday converted using {oldAverageDayHours:0.##} and {newAverageDayHours:0.##} hours per workday."
                     });
                 }
             }

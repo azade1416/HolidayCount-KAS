@@ -146,8 +146,8 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var nextMonth = new DateOnly(today.Year, today.Month, 1).AddMonths(1);
-        var firstMonday = nextMonth.AddDays(((int)DayOfWeek.Monday - (int)nextMonth.DayOfWeek + 7) % 7);
+        var firstMonday = today.AddMonths(1);
+        firstMonday = firstMonday.AddDays(((int)DayOfWeek.Monday - (int)firstMonday.DayOfWeek + 7) % 7);
         var firstWeek = await _client.PostAsJsonAsync("/api/leave-requests", new
         {
             accountId = accounts[0].Id,
@@ -174,7 +174,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
     {
         var (_, token, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
         while (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
             date = date.AddDays(1);
 
@@ -205,7 +205,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
     {
         var (_, employeeToken, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", employeeToken);
-        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
         while (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
             date = date.AddDays(1);
         var created = await _client.PostAsJsonAsync("/api/leave-requests", new
@@ -242,7 +242,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
     {
         var (_, employeeToken, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", employeeToken);
-        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
         while (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
             date = date.AddDays(1);
         var created = await _client.PostAsJsonAsync("/api/leave-requests", new
@@ -275,6 +275,54 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
         Assert.Equal(8m, balance.UsedHours);
         Assert.Equal(1, await db.HolidayTransactions.CountAsync(x =>
             x.LeaveRequestId == requestId && x.TransactionType == HolidayTransactionType.Usage));
+    }
+
+    [Fact]
+    public async Task Parallel_approvals_of_different_holidays_atomically_apply_both_balance_updates()
+    {
+        var (_, employeeToken, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", employeeToken);
+        var firstDate = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
+        while (firstDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            firstDate = firstDate.AddDays(1);
+        var secondDate = firstDate.AddDays(7);
+        var firstRequest = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = accounts[0].Id,
+            startDate = firstDate,
+            endDate = firstDate,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        var secondRequest = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = accounts[0].Id,
+            startDate = secondDate,
+            endDate = secondDate,
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        Assert.Equal(HttpStatusCode.Created, firstRequest.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, secondRequest.StatusCode);
+        var firstId = (await firstRequest.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("id").GetGuid();
+        var secondId = (await secondRequest.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("id").GetGuid();
+
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await GetReviewerTokenAsync());
+        var approvals = await Task.WhenAll(
+            _client.PostAsync($"/api/leave-requests/{firstId}/approve", null),
+            _client.PostAsync($"/api/leave-requests/{secondId}/approve", null));
+        Assert.All(approvals, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var balance = await db.HolidayBalances.FirstAsync(x => x.Id == accounts[0].Id);
+        Assert.Equal(16m, balance.UsedHours);
+        Assert.Equal(2, await db.HolidayTransactions.CountAsync(x =>
+            (x.LeaveRequestId == firstId || x.LeaveRequestId == secondId)
+            && x.TransactionType == HolidayTransactionType.Usage));
     }
 
     private async Task<decimal> GetFutureRemainingAsync(DateOnly date, string accountName)
@@ -312,7 +360,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
             Email = $"rule-test-{Guid.NewGuid():N}@example.com",
             PasswordHash = "unused",
             Role = "employee",
-            EmploymentStartDate = accrualPeriodStartsTwoMonthsAgo ? periodStart : today
+            EmploymentStartDate = periodStart
         };
         await db.InsertAsync(user);
 
@@ -324,7 +372,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
                 DayOfWeek = day,
                 StartTime = new TimeOnly(8, 0),
                 EndTime = new TimeOnly(16, 0),
-                EffectiveFrom = periodStart
+                EffectiveFrom = user.EmploymentStartDate
             });
         }
 
