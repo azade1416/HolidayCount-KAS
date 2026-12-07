@@ -10,10 +10,12 @@ namespace Backend.Services;
 public class HolidayService : IHolidayService
 {
     private readonly AppDbContext _db;
+    private readonly TimeProvider _timeProvider;
 
-    public HolidayService(AppDbContext db)
+    public HolidayService(AppDbContext db, TimeProvider timeProvider)
     {
         _db = db;
+        _timeProvider = timeProvider;
     }
 
     public async Task<decimal> CalculateHoursAsync(Guid userId, DateOnly startDate, DateOnly endDate)
@@ -197,10 +199,9 @@ public class HolidayService : IHolidayService
         Guid userId,
         Guid accountId,
         DateOnly startDate,
-        DateOnly endDate,
-        bool isMainHoliday = false)
+        DateOnly endDate)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
         if (startDate < today)
             throw new ArgumentException("Holiday requests cannot include past dates.");
         if (startDate > endDate)
@@ -216,8 +217,10 @@ public class HolidayService : IHolidayService
         var balance = await _db.HolidayBalances.FirstOrDefaultAsync(x => x.Id == accountId && x.UserId == userId);
         if (balance == null)
             throw new KeyNotFoundException("Holiday account not found.");
-        await ValidateHolidayNoticeAsync(
-            userId, balance.AccountType, startDate, endDate, isMainHoliday, today);
+        var noticeCheck = await ValidateHolidayNoticeAsync(
+            userId, balance.AccountType, startDate, endDate, today);
+        if (!noticeCheck.IsAllowed)
+            throw new ArgumentException(noticeCheck.Message);
         if (balance.UsagePeriodStart > startDate || balance.UsagePeriodEnd < endDate)
             throw new InvalidOperationException("The selected account is not valid for the requested dates.");
 
@@ -295,7 +298,7 @@ public class HolidayService : IHolidayService
             EndDate = endDate,
             RequestedHours = requestedHours,
             RequestedDays = requestedDays,
-            IsMainHoliday = isMainHoliday,
+            IsMainHoliday = noticeCheck.IsMainHoliday,
             SubmittedAtUtc = DateTime.UtcNow,
             Status = LeaveRequestStatus.Pending
         };
@@ -303,6 +306,25 @@ public class HolidayService : IHolidayService
         await _db.InsertAsync(request);
         await transaction.CommitAsync();
         return request;
+    }
+
+    public async Task<HolidayNoticeCheckResultDto> CheckHolidayNoticeAsync(
+        Guid userId,
+        Guid accountId,
+        DateOnly startDate,
+        DateOnly endDate)
+    {
+        if (startDate > endDate)
+            throw new ArgumentException("StartDate must be before or equal to EndDate.");
+
+        var balance = await _db.HolidayBalances.FirstOrDefaultAsync(x =>
+            x.Id == accountId && x.UserId == userId);
+        if (balance == null)
+            throw new KeyNotFoundException("Holiday account not found.");
+
+        var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
+        return await ValidateHolidayNoticeAsync(
+            userId, balance.AccountType, startDate, endDate, today);
     }
 
     private async Task<decimal> GetProjectedBalanceAtEarningEndAsync(
@@ -398,38 +420,48 @@ public class HolidayService : IHolidayService
         return annualHours / 7.4m / 12m;
     }
 
-    private async Task ValidateHolidayNoticeAsync(
+    private async Task<HolidayNoticeCheckResultDto> ValidateHolidayNoticeAsync(
         Guid userId,
         HolidayAccountType accountType,
         DateOnly startDate,
         DateOnly endDate,
-        bool isMainHoliday,
         DateOnly today)
     {
+        if (startDate > endDate)
+            throw new ArgumentException("StartDate must be before or equal to EndDate.");
+
+        var isMainHoliday = false;
+        if (accountType == HolidayAccountType.Weeks1To5
+            && endDate.Year == startDate.Year
+            && startDate >= new DateOnly(startDate.Year, 5, 1)
+            && endDate <= new DateOnly(startDate.Year, 9, 30))
+        {
+            var (_, workingDays) = await CalculateLeaveDurationAsync(userId, startDate, endDate);
+            isMainHoliday = workingDays >= 15;
+        }
+
         var noticeKey = isMainHoliday
             ? HolidayRuleSettingKeys.MainHolidayNoticeMonths
             : HolidayRuleSettingKeys.OtherHolidayNoticeMonths;
         var defaultNoticeMonths = isMainHoliday ? 3m : 1m;
         var noticeMonths = await GetDecimalRuleAsync(noticeKey, today, defaultNoticeMonths);
-        var requiredNoticeDate = today.AddMonths((int)decimal.Ceiling(noticeMonths));
-        if (startDate < requiredNoticeDate)
-            throw new ArgumentException(
-                $"This holiday must be requested at least {noticeMonths:0.##} calendar months in advance.");
+        var earliestAllowedDate = today.AddMonths((int)decimal.Ceiling(noticeMonths));
+        var isPastDate = startDate < today;
+        var isAllowed = !isPastDate && startDate >= earliestAllowedDate;
+        var message = isPastDate
+            ? "Holiday requests cannot include past dates."
+            : isAllowed
+                ? null
+                : $"This holiday must be requested at least {noticeMonths:0.##} calendar months in advance.";
 
-        if (!isMainHoliday)
-            return;
-        if (accountType != HolidayAccountType.Weeks1To5)
-            throw new ArgumentException("Main holidays must use the Weeks 1–5 account.");
-
-        var seasonStart = new DateOnly(startDate.Year, 5, 1);
-        var seasonEnd = new DateOnly(startDate.Year, 9, 30);
-        if (startDate < seasonStart || endDate > seasonEnd || endDate.Year != startDate.Year)
-            throw new ArgumentException("Main holidays must fall between 1 May and 30 September.");
-
-        var (_, workingDays) = await CalculateLeaveDurationAsync(userId, startDate, endDate);
-        if (workingDays < 15)
-            throw new ArgumentException(
-                "A main holiday must include at least 15 consecutive scheduled working days.");
+        return new HolidayNoticeCheckResultDto
+        {
+            IsAllowed = isAllowed,
+            IsMainHoliday = isMainHoliday,
+            RequiredNoticeMonths = noticeMonths,
+            EarliestAllowedDate = earliestAllowedDate,
+            Message = message
+        };
     }
 
     private async Task<decimal> GetDecimalRuleAsync(string key, DateOnly effectiveDate, decimal fallback)

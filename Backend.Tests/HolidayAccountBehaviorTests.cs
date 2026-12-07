@@ -383,6 +383,19 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         var (_, rejectedToken, rejectedAccount) = await CreateNoticeEmployeeAsync(today);
         _client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", rejectedToken);
+        var noticeCheck = await _client.PostAsJsonAsync("/api/leave-requests/check-notice", new
+        {
+            accountId = rejectedAccount,
+            startDate = boundary.AddDays(-1),
+            endDate = boundary.AddDays(3)
+        });
+        Assert.Equal(HttpStatusCode.OK, noticeCheck.StatusCode);
+        var noticeResult = await noticeCheck.Content.ReadFromJsonAsync<HolidayNoticeCheckResultDto>();
+        Assert.NotNull(noticeResult);
+        Assert.False(noticeResult.IsAllowed);
+        Assert.False(noticeResult.IsMainHoliday);
+        Assert.Equal(1m, noticeResult.RequiredNoticeMonths);
+
         var rejected = await _client.PostAsJsonAsync("/api/leave-requests", new
         {
             accountId = rejectedAccount,
@@ -395,7 +408,7 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task Main_holiday_requires_weeks_one_to_five_and_fifteen_scheduled_days_in_season()
+    public async Task Main_holiday_notice_is_detected_from_account_dates_and_schedule()
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var threeMonthsFromNow = today.AddMonths(3);
@@ -425,6 +438,19 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
 
         _client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", weeks1To5Token);
+        var mainNoticeCheck = await _client.PostAsJsonAsync("/api/leave-requests/check-notice", new
+        {
+            accountId = futureWeeksAccount.Id,
+            startDate = mainStart,
+            endDate = mainStart.AddDays(34)
+        });
+        Assert.Equal(HttpStatusCode.OK, mainNoticeCheck.StatusCode);
+        var mainNotice = await mainNoticeCheck.Content.ReadFromJsonAsync<HolidayNoticeCheckResultDto>();
+        Assert.NotNull(mainNotice);
+        Assert.True(mainNotice.IsAllowed);
+        Assert.True(mainNotice.IsMainHoliday);
+        Assert.Equal(3m, mainNotice.RequiredNoticeMonths);
+
         var validMainHoliday = await _client.PostAsJsonAsync("/api/leave-requests", new
         {
             accountId = futureWeeksAccount.Id,
@@ -432,9 +458,12 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             endDate = mainStart.AddDays(34),
             requestedDays = 15,
             requestedHours = 0,
-            isMainHoliday = true
+            isMainHoliday = false
         });
         Assert.Equal(HttpStatusCode.Created, validMainHoliday.StatusCode);
+        var createdMainHoliday = await validMainHoliday.Content.ReadFromJsonAsync<LeaveRequest>();
+        Assert.NotNull(createdMainHoliday);
+        Assert.True(createdMainHoliday.IsMainHoliday);
 
         var (_, shortToken, shortAccountId) = await CreateNoticeEmployeeAsync(today);
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", shortToken);
@@ -447,20 +476,49 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             requestedHours = 0,
             isMainHoliday = true
         });
-        Assert.Equal(HttpStatusCode.BadRequest, shortMainHoliday.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, shortMainHoliday.StatusCode);
+        var createdShortHoliday = await shortMainHoliday.Content.ReadFromJsonAsync<LeaveRequest>();
+        Assert.NotNull(createdShortHoliday);
+        Assert.False(createdShortHoliday.IsMainHoliday);
 
         var (_, week6Token, week6AccountId) = await CreateNoticeEmployeeAsync(today, HolidayAccountType.Week6);
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", week6Token);
-        var week6MainHoliday = await _client.PostAsJsonAsync("/api/leave-requests", new
+        var week6NoticeCheck = await _client.PostAsJsonAsync("/api/leave-requests/check-notice", new
         {
             accountId = week6AccountId,
             startDate = mainStart,
-            endDate = mainStart.AddDays(34),
-            requestedDays = 15,
-            requestedHours = 0,
-            isMainHoliday = true
+            endDate = mainStart.AddDays(34)
         });
-        Assert.Equal(HttpStatusCode.BadRequest, week6MainHoliday.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, week6NoticeCheck.StatusCode);
+        var week6Notice = await week6NoticeCheck.Content.ReadFromJsonAsync<HolidayNoticeCheckResultDto>();
+        Assert.NotNull(week6Notice);
+        Assert.False(week6Notice.IsMainHoliday);
+        Assert.Equal(1m, week6Notice.RequiredNoticeMonths);
+    }
+
+    [Fact]
+    public async Task Qualifying_summer_holiday_with_two_months_notice_is_rejected()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var (employeeId, _, accountId) = await CreateNoticeEmployeeAsync(today);
+        var fixedToday = new DateOnly(2027, 3, 1);
+        var startDate = new DateOnly(2027, 5, 1);
+        var endDate = new DateOnly(2027, 5, 21);
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var holidays = new HolidayService(
+            db, new FixedTimeProvider(new DateTimeOffset(2027, 3, 1, 0, 0, 0, TimeSpan.Zero)));
+
+        var notice = await holidays.CheckHolidayNoticeAsync(
+            employeeId, accountId, startDate, endDate);
+        Assert.True(notice.IsMainHoliday);
+        Assert.False(notice.IsAllowed);
+        Assert.Equal(3m, notice.RequiredNoticeMonths);
+        Assert.Equal(fixedToday.AddMonths(3), notice.EarliestAllowedDate);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            holidays.CreateHolidayAsync(employeeId, accountId, startDate, endDate));
     }
 
     [Fact]
@@ -1403,5 +1461,10 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         }
 
         return scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(admin);
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
     }
 }

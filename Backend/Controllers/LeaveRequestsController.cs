@@ -38,12 +38,27 @@ public class LeaveRequestsController : ControllerBase
         try
         {
             var result = await _holidays.CreateHolidayAsync(
-                user.Id, dto.AccountId, dto.StartDate, dto.EndDate, dto.IsMainHoliday);
+                user.Id, dto.AccountId, dto.StartDate, dto.EndDate);
             return CreatedAtAction(nameof(GetById), new { id = result.Id }, result);
         }
         catch (KeyNotFoundException ex) { return NotFound(new { message = ex.Message }); }
         catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
         catch (InvalidOperationException ex) { return Conflict(new { message = ex.Message }); }
+    }
+
+    [HttpPost("check-notice")]
+    public async Task<IActionResult> CheckNotice([FromBody] CheckHolidayNoticeRequestDto dto)
+    {
+        var user = await _tokens.ValidateAndGetUserAsync(User);
+        if (user == null) return Unauthorized();
+
+        try
+        {
+            return Ok(await _holidays.CheckHolidayNoticeAsync(
+                user.Id, dto.AccountId, dto.StartDate, dto.EndDate));
+        }
+        catch (KeyNotFoundException ex) { return NotFound(new { message = ex.Message }); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     [HttpPost("{id:guid}/cancel")]
