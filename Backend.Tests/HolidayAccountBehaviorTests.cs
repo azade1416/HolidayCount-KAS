@@ -293,6 +293,177 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Ensure_accruals_creates_every_missing_period_and_is_idempotent()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var employmentStart = new DateOnly(2024, 3, 1);
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Multi-year accrual employee",
+            email = $"multi-year-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            employmentStartDate = employmentStart,
+            workSchedule = Weekdays("08:00", "15:24")
+        });
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+        var throughDate = DateOnly.FromDateTime(DateTime.UtcNow);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+            await holidays.EnsureAccrualsAsync(employeeId, throughDate);
+        }
+
+        decimal earnedHoursAfterFirstRun;
+        int accrualCountAfterFirstRun;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balances = await db.HolidayBalances.Where(x => x.UserId == employeeId).ToListAsync();
+            var firstWeeksPeriod = HolidayBalancePeriods.ForDate(
+                employeeId, HolidayAccountType.Weeks1To5, employmentStart);
+            var currentWeeksPeriod = HolidayBalancePeriods.ForDate(
+                employeeId, HolidayAccountType.Weeks1To5, throughDate);
+            Assert.Equal(
+                currentWeeksPeriod.EarningYear - firstWeeksPeriod.EarningYear + 1,
+                balances.Count(x => x.AccountType == HolidayAccountType.Weeks1To5));
+            Assert.Equal(
+                throughDate.Year - employmentStart.Year + 1,
+                balances.Count(x => x.AccountType == HolidayAccountType.Week6));
+
+            var accruals = await db.MonthlyAccruals
+                .Where(x => balances.Select(balance => balance.Id).Contains(x.HolidayBalanceId))
+                .ToListAsync();
+            accrualCountAfterFirstRun = accruals.Count;
+            earnedHoursAfterFirstRun = balances.Sum(x => x.EarnedHours);
+            Assert.Equal(accrualCountAfterFirstRun, await db.HolidayTransactions.CountAsync(x =>
+                x.TransactionType == HolidayTransactionType.Accrual
+                && balances.Select(balance => balance.Id).Contains(x.HolidayBalanceId)));
+        }
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+            await holidays.EnsureAccrualsAsync(employeeId, throughDate);
+            await holidays.EnsureAccrualsAsync(employeeId, throughDate);
+        }
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var finalBalances = await verifyDb.HolidayBalances.Where(x => x.UserId == employeeId).ToListAsync();
+        Assert.Equal(accrualCountAfterFirstRun,
+            await verifyDb.HolidayTransactions.CountAsync(x =>
+                x.TransactionType == HolidayTransactionType.Accrual
+                && finalBalances.Select(balance => balance.Id).Contains(x.HolidayBalanceId)));
+        Assert.Equal(earnedHoursAfterFirstRun, finalBalances.Sum(x => x.EarnedHours));
+    }
+
+    [Fact]
+    public async Task Holiday_notice_accepts_exact_calendar_boundary_and_rejects_earlier_dates()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var boundary = today.AddMonths(1);
+        var (_, acceptedToken, acceptedAccount) = await CreateNoticeEmployeeAsync(today);
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", acceptedToken);
+        var accepted = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = acceptedAccount,
+            startDate = boundary,
+            endDate = boundary.AddDays(4),
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        Assert.Equal(HttpStatusCode.Created, accepted.StatusCode);
+
+        var (_, rejectedToken, rejectedAccount) = await CreateNoticeEmployeeAsync(today);
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", rejectedToken);
+        var rejected = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = rejectedAccount,
+            startDate = boundary.AddDays(-1),
+            endDate = boundary.AddDays(3),
+            requestedDays = 1,
+            requestedHours = 0
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+    }
+
+    [Fact]
+    public async Task Main_holiday_requires_weeks_one_to_five_and_fifteen_scheduled_days_in_season()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var threeMonthsFromNow = today.AddMonths(3);
+        var seasonYear = threeMonthsFromNow.Month < 5
+            ? threeMonthsFromNow.Year
+            : threeMonthsFromNow.Month <= 9
+                ? threeMonthsFromNow.Year
+                : threeMonthsFromNow.Year + 1;
+        var mainStart = new DateOnly(seasonYear, 5, 1);
+        if (mainStart < threeMonthsFromNow)
+            mainStart = new DateOnly(seasonYear + 1, 5, 1);
+
+        var (employeeId, employeeToken, _) = await CreateNoticeEmployeeAsync(today);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IHolidayService>()
+                .EnsureAccrualsAsync(employeeId, mainStart.AddDays(35));
+        }
+        using var scopeForAccounts = _factory.Services.CreateScope();
+        var db = scopeForAccounts.ServiceProvider.GetRequiredService<AppDbContext>();
+        var futureWeeksAccount = await db.HolidayBalances.FirstAsync(x =>
+            x.UserId == employeeId
+            && x.AccountType == HolidayAccountType.Weeks1To5
+            && x.UsagePeriodStart <= mainStart
+            && x.UsagePeriodEnd >= mainStart.AddDays(35));
+        var weeks1To5Token = employeeToken;
+
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", weeks1To5Token);
+        var validMainHoliday = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = futureWeeksAccount.Id,
+            startDate = mainStart,
+            endDate = mainStart.AddDays(34),
+            requestedDays = 15,
+            requestedHours = 0,
+            isMainHoliday = true
+        });
+        Assert.Equal(HttpStatusCode.Created, validMainHoliday.StatusCode);
+
+        var (_, shortToken, shortAccountId) = await CreateNoticeEmployeeAsync(today);
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", shortToken);
+        var shortMainHoliday = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = shortAccountId,
+            startDate = mainStart,
+            endDate = mainStart.AddDays(6),
+            requestedDays = 3,
+            requestedHours = 0,
+            isMainHoliday = true
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, shortMainHoliday.StatusCode);
+
+        var (_, week6Token, week6AccountId) = await CreateNoticeEmployeeAsync(today, HolidayAccountType.Week6);
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", week6Token);
+        var week6MainHoliday = await _client.PostAsJsonAsync("/api/leave-requests", new
+        {
+            accountId = week6AccountId,
+            startDate = mainStart,
+            endDate = mainStart.AddDays(34),
+            requestedDays = 15,
+            requestedHours = 0,
+            isMainHoliday = true
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, week6MainHoliday.StatusCode);
+    }
+
+    [Fact]
     public async Task Past_holiday_requests_return_bad_request()
     {
         var adminToken = await GetAdminTokenAsync();
@@ -673,7 +844,7 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
                 EarningPeriodEnd = periodEnd,
                 UsagePeriodStart = periodStart,
                 UsagePeriodEnd = usageEnd,
-                EarnedHours = 40
+                EarnedHours = 80
             };
             await db.InsertAsync(account);
             foreach (var item in Weekdays("08:00", "16:00"))
@@ -689,8 +860,10 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             }
         }
 
-        var pendingDate = today.AddDays(14);
-        while (pendingDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+        var pendingDate = today.AddMonths(1);
+        while (pendingDate.DayOfWeek is not DayOfWeek.Monday
+            and not DayOfWeek.Tuesday
+            and not DayOfWeek.Wednesday)
             pendingDate = pendingDate.AddDays(1);
         var approvedDate = pendingDate.AddDays(7);
         _client.DefaultRequestHeaders.Authorization =
@@ -721,14 +894,16 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         var approvalResponse = await _client.PostAsync($"/api/leave-requests/{approvedId}/approve", null);
         Assert.Equal(HttpStatusCode.OK, approvalResponse.StatusCode);
 
-        decimal earnedHoursBeforeScheduleChange;
         using (var preChangeScope = _factory.Services.CreateScope())
         {
-            earnedHoursBeforeScheduleChange = await preChangeScope.ServiceProvider
-                .GetRequiredService<AppDbContext>().HolidayBalances
-                .Where(x => x.Id == account.Id)
-                .Select(x => x.EarnedHours)
-                .FirstAsync();
+            var preChangeDb = preChangeScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var currentBalance = await preChangeDb.HolidayBalances.FirstAsync(x => x.Id == account.Id);
+            currentBalance.EarnedHours = 80m;
+            currentBalance.UsedHours = 8m;
+            await preChangeDb.UpdateAsync(currentBalance);
+            var storedBalance = await preChangeDb.HolidayBalances.FirstAsync(x => x.Id == account.Id);
+            Assert.Equal(80m, storedBalance.EarnedHours);
+            Assert.Equal(8m, storedBalance.UsedHours);
         }
 
         var update = await _client.PutAsJsonAsync($"/api/auth/users/{employee.Id}", new
@@ -746,10 +921,10 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         {
             var convertedDb = convertedScope.ServiceProvider.GetRequiredService<AppDbContext>();
             var convertedAccount = await convertedDb.HolidayBalances.FirstAsync(x => x.Id == account.Id);
-            Assert.Equal(
-                decimal.Round(8m + (earnedHoursBeforeScheduleChange - 8m) * 12m / 40m, 2),
-                convertedAccount.EarnedHours);
+            Assert.Equal(40m, convertedAccount.EarnedHours);
             Assert.Equal(4m, convertedAccount.UsedHours);
+            Assert.Equal(36m,
+                convertedAccount.EarnedHours - convertedAccount.UsedHours - convertedAccount.TransferredHours);
             var pendingRequest = await convertedDb.LeaveRequests.FirstAsync(x => x.Id == pendingId);
             var approvedRequest = await convertedDb.LeaveRequests.FirstAsync(x => x.Id == approvedId);
             Assert.Equal(4m, pendingRequest.RequestedHours);
@@ -1037,7 +1212,8 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
 
         _client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", employeeToken);
-        var monday = today.AddDays(((int)DayOfWeek.Monday - (int)today.DayOfWeek + 7) % 7);
+        var monday = today.AddMonths(1);
+        monday = monday.AddDays(((int)DayOfWeek.Monday - (int)monday.DayOfWeek + 7) % 7);
         if (monday <= today)
             monday = monday.AddDays(7);
         var firstRequest = await _client.PostAsJsonAsync("/api/leave-requests", new
@@ -1170,6 +1346,44 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             [DayOfWeek.Thursday] = new() { From = from, To = to },
             [DayOfWeek.Friday] = new() { From = from, To = to }
         };
+
+    private async Task<(Guid UserId, string Token, Guid AccountId)> CreateNoticeEmployeeAsync(
+        DateOnly employmentStart,
+        HolidayAccountType accountType = HolidayAccountType.Weeks1To5)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var user = new User
+        {
+            FullName = "Notice validation employee",
+            Email = $"notice-{Guid.NewGuid():N}@example.com",
+            PasswordHash = "unused",
+            Role = "employee",
+            EmploymentStartDate = employmentStart
+        };
+        await db.InsertAsync(user);
+        foreach (var day in new[]
+                 {
+                     DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday,
+                     DayOfWeek.Thursday, DayOfWeek.Friday
+                 })
+        {
+            await db.InsertAsync(new WorkScheduleEntry
+            {
+                UserId = user.Id,
+                DayOfWeek = day,
+                StartTime = new TimeOnly(8, 0),
+                EndTime = new TimeOnly(16, 0),
+                EffectiveFrom = employmentStart
+            });
+        }
+
+        var account = HolidayBalancePeriods.ForDate(user.Id, accountType, employmentStart);
+        account.EarnedHours = 1000;
+        await db.InsertAsync(account);
+        var token = scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(user);
+        return (user.Id, token, account.Id);
+    }
 
     private async Task<string> GetAdminTokenAsync()
     {

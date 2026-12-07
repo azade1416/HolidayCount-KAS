@@ -11,6 +11,7 @@ public class CreateLeaveRequestDto : IValidatableObject
     public decimal RequestedDays { get; set; }
     [Range(0, double.MaxValue)]
     public decimal RequestedHours { get; set; }
+    public bool IsMainHoliday { get; set; }
 
     [Required]
     public DateOnly StartDate { get; set; }

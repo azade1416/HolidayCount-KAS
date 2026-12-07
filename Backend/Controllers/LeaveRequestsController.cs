@@ -37,7 +37,8 @@ public class LeaveRequestsController : ControllerBase
 
         try
         {
-            var result = await _holidays.CreateHolidayAsync(user.Id, dto.AccountId, dto.StartDate, dto.EndDate);
+            var result = await _holidays.CreateHolidayAsync(
+                user.Id, dto.AccountId, dto.StartDate, dto.EndDate, dto.IsMainHoliday);
             return CreatedAtAction(nameof(GetById), new { id = result.Id }, result);
         }
         catch (KeyNotFoundException ex) { return NotFound(new { message = ex.Message }); }

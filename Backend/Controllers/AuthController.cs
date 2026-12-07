@@ -311,15 +311,27 @@ public class AuthController : ControllerBase
             from = x.StartTime.ToString("HH:mm", CultureInfo.InvariantCulture),
             to = x.EndTime.ToString("HH:mm", CultureInfo.InvariantCulture)
         }));
-        var oldWeeklyHours = oldEntries
+        var oldCurrentDayHours = oldEntries
             .Where(x => x.EffectiveFrom <= today
                 && x.DayOfWeek is not DayOfWeek.Saturday and not DayOfWeek.Sunday)
             .GroupBy(x => x.DayOfWeek)
             .Select(group => group.OrderByDescending(x => x.EffectiveFrom).First())
-            .Sum(x => (decimal)(x.EndTime - x.StartTime).TotalHours);
-        var newWeeklyHours = parsedSchedule
+            .Select(x => (decimal)(x.EndTime - x.StartTime).TotalHours)
+            .ToArray();
+        var newCurrentDayHours = parsedSchedule
             .Where(x => x.Key is not DayOfWeek.Saturday and not DayOfWeek.Sunday)
-            .Sum(x => (decimal)(x.Value.End - x.Value.Start).TotalHours);
+            .Select(x => (decimal)(x.Value.End - x.Value.Start).TotalHours)
+            .ToArray();
+        var oldAverageDayHours = oldCurrentDayHours.Length == 0 ? 0 : oldCurrentDayHours.Average();
+        var newAverageDayHours = newCurrentDayHours.Length == 0 ? 0 : newCurrentDayHours.Average();
+        var balancesBeforeConversion = await _context.HolidayBalances
+            .Where(x => x.UserId == user.Id)
+            .ToListAsync();
+        var remainingDaysByBalanceId = oldAverageDayHours <= 0
+            ? new Dictionary<Guid, decimal>()
+            : balancesBeforeConversion.ToDictionary(
+                x => x.Id,
+                x => (x.EarnedHours - x.UsedHours - x.TransferredHours) / oldAverageDayHours);
         var sameDayChange = await _context.ScheduleChanges
             .Where(x => x.UserId == user.Id && x.EffectiveFrom == today)
             .OrderByDescending(x => x.CreatedAtUtc)
@@ -378,38 +390,6 @@ public class AuthController : ControllerBase
             await _context.UpdateAsync(sameDayChange);
         }
 
-        if (oldWeeklyHours > 0 && newWeeklyHours > 0)
-        {
-            var balances = await _context.HolidayBalances
-                .Where(x => x.UserId == user.Id)
-                .ToListAsync();
-            foreach (var balance in balances)
-            {
-                var previousRemainingHours =
-                    balance.EarnedHours - balance.UsedHours - balance.TransferredHours;
-                var convertedRemainingHours = decimal.Round(
-                    previousRemainingHours / oldWeeklyHours * newWeeklyHours,
-                    2,
-                    MidpointRounding.AwayFromZero);
-                var previousEarnedHours = balance.EarnedHours;
-                balance.EarnedHours = balance.UsedHours + balance.TransferredHours + convertedRemainingHours;
-                await _context.UpdateAsync(balance);
-
-                var adjustmentHours = balance.EarnedHours - previousEarnedHours;
-                if (adjustmentHours != 0)
-                {
-                    await _context.InsertAsync(new HolidayTransaction
-                    {
-                        HolidayBalanceId = balance.Id,
-                        TransactionType = HolidayTransactionType.Adjustment,
-                        TransactionDate = today,
-                        Units = adjustmentHours,
-                        Notes = $"Remaining holiday converted from {oldWeeklyHours:0.##} to {newWeeklyHours:0.##} hours per week."
-                    });
-                }
-            }
-        }
-
         foreach (var request in futureHolidayRequests)
         {
             var futureStart = request.StartDate < today ? today : request.StartDate;
@@ -462,6 +442,42 @@ public class AuthController : ControllerBase
             request.RequestedHours = updatedHours;
             request.RequestedDays = updatedDays;
             await _context.UpdateAsync(request);
+        }
+
+        if (oldAverageDayHours > 0 && newAverageDayHours > 0)
+        {
+            foreach (var originalBalance in balancesBeforeConversion)
+            {
+                var targetRemainingHours = decimal.Round(
+                    remainingDaysByBalanceId[originalBalance.Id] * newAverageDayHours,
+                    2,
+                    MidpointRounding.AwayFromZero);
+                var latestBalance = await _context.HolidayBalances
+                    .FirstAsync(x => x.Id == originalBalance.Id);
+                var convertedEarnedHours =
+                    latestBalance.UsedHours + latestBalance.TransferredHours + targetRemainingHours;
+                var adjustmentHours = convertedEarnedHours - latestBalance.EarnedHours;
+                var updated = await _context.HolidayBalances
+                    .Where(x => x.Id == originalBalance.Id)
+                    .Set(x => x.EarnedHours,
+                        x => x.UsedHours + x.TransferredHours + targetRemainingHours)
+                    .UpdateAsync();
+                if (updated != 1)
+                    throw new InvalidOperationException(
+                        $"Holiday balance {originalBalance.Id} could not be converted.");
+
+                if (adjustmentHours != 0)
+                {
+                    await _context.InsertAsync(new HolidayTransaction
+                    {
+                        HolidayBalanceId = originalBalance.Id,
+                        TransactionType = HolidayTransactionType.Adjustment,
+                        TransactionDate = today,
+                        Units = adjustmentHours,
+                        Notes = $"Remaining holiday converted using {oldAverageDayHours:0.##} and {newAverageDayHours:0.##} hours per workday."
+                    });
+                }
+            }
         }
 
         await transaction.CommitAsync();

@@ -146,8 +146,8 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var nextMonth = new DateOnly(today.Year, today.Month, 1).AddMonths(1);
-        var firstMonday = nextMonth.AddDays(((int)DayOfWeek.Monday - (int)nextMonth.DayOfWeek + 7) % 7);
+        var firstMonday = today.AddMonths(1);
+        firstMonday = firstMonday.AddDays(((int)DayOfWeek.Monday - (int)firstMonday.DayOfWeek + 7) % 7);
         var firstWeek = await _client.PostAsJsonAsync("/api/leave-requests", new
         {
             accountId = accounts[0].Id,
@@ -174,7 +174,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
     {
         var (_, token, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
         while (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
             date = date.AddDays(1);
 
@@ -205,7 +205,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
     {
         var (_, employeeToken, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", employeeToken);
-        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
         while (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
             date = date.AddDays(1);
         var created = await _client.PostAsJsonAsync("/api/leave-requests", new
@@ -242,7 +242,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
     {
         var (_, employeeToken, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", employeeToken);
-        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
         while (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
             date = date.AddDays(1);
         var created = await _client.PostAsJsonAsync("/api/leave-requests", new
@@ -282,7 +282,7 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
     {
         var (_, employeeToken, accounts) = await CreateEmployeeAsync(accrualPeriodStartsTwoMonthsAgo: true);
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", employeeToken);
-        var firstDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+        var firstDate = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
         while (firstDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
             firstDate = firstDate.AddDays(1);
         var secondDate = firstDate.AddDays(7);
