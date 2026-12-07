@@ -2,7 +2,7 @@ import type { Employee, WeeklySchedule, ScheduleChange, MockHolidayAccount, Mock
 import type { SystemRole, PublicUser, CreateEmployeeData, Announcement } from "./admin";
 import type { AccountantRequest } from "./accountant";
 
-import { Api, type CreateUserDto, type CreateRulePresetDto, type SaveHolidayRulesDto } from "./generated/client";
+import { Api, type CreateUserDto, type CreateRulePresetDto, type SaveHolidayRulesDto, type HolidayNoticeCheckResultDto } from "./generated/client";
 
 const TOKEN_KEY = "holidaycount_token";
 
@@ -139,7 +139,7 @@ export async function createEmployee(data: CreateEmployeeData): Promise<void> {
     }), false);
 }
 
-export async function updateUser(id: string, updates: Partial<Pick<PublicUser, "name" | "email" | "role" | "employmentType" | "weeklySchedule">> & { password?: string }): Promise<void> {
+export async function updateUser(id: string, updates: Partial<Pick<PublicUser, "name" | "email" | "role" | "employmentType">> & { password?: string; weeklySchedule?: Partial<WeeklySchedule> }): Promise<void> {
     await responseData<void>(api.authUsersUpdate(id, {
         name: updates.name, email: updates.email, password: updates.password,
         ...(updates.employmentType ? rolePayload(updates.employmentType) : updates.role ? { role: updates.role.toLowerCase() } : {}),
@@ -198,6 +198,10 @@ export async function createTransferRequest(accountId: string, hours: number, wr
 }
 
 export async function createHolidayRequest(accountId: string, startDate: string, endDate: string): Promise<void> {
+    const notice = await responseData<HolidayNoticeCheckResultDto>(
+        api.leaveRequestsCheckNoticeCreate({ accountId, startDate, endDate })
+    );
+    if (!notice.isAllowed) throw new Error(notice.message ?? "The holiday dates do not meet the notice requirement.");
     await responseData<void>(api.leaveRequestsCreate({ accountId, startDate, endDate, requestedDays: 1, requestedHours: 0 }), false);
 }
 

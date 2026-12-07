@@ -17,7 +17,7 @@ export interface CreateEmployeeData {
     email: string;
     password: string;
     employmentType: string;
-    weeklySchedule?: WeeklySchedule;
+    weeklySchedule?: Partial<WeeklySchedule>;
 }
 
 export interface Announcement {

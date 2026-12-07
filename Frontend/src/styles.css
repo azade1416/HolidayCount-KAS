@@ -173,6 +173,16 @@ button:disabled { background: #c5cbc6; color: white; cursor: not-allowed; }
 /* Forms */
 .employee-input { display: block; min-width: 150px; padding: 8px; margin: 0; }
 .employee-error { color: red; font-size: 13px; align-self: center; }
+.booking-submit { display: flex; flex: 1 0 auto; max-width: 100%; align-items: stretch; gap: 10px; }
+.booking-submit button { flex-shrink: 0; }
+.booking-submit .employee-error {
+    flex: 1 1 7rem;
+    min-width: 0;
+    align-self: stretch;
+    contain: size;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
 .employee-muted { color: #666; font-size: 13px; }
 .action-fields:has(> .future-balance) { width: 100%; min-width: 0; }
 .future-balance { display: flex; align-items: center; flex: 1 0 auto; gap: 10px; min-width: 0; }

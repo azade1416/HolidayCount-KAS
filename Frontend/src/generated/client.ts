@@ -27,6 +27,25 @@ export interface CreateAnnouncementDto {
   message: string;
 }
 
+export interface CheckHolidayNoticeRequestDto {
+  /** @format uuid */
+  accountId: string;
+  /** @format date */
+  startDate: string;
+  /** @format date */
+  endDate: string;
+}
+
+export interface HolidayNoticeCheckResultDto {
+  isAllowed: boolean;
+  isMainHoliday: boolean;
+  /** @format double */
+  requiredNoticeMonths: number;
+  /** @format date */
+  earliestAllowedDate: string;
+  message?: string | null;
+}
+
 export interface CreateLeaveRequestDto {
   /** @format uuid */
   accountId?: string;
@@ -660,6 +679,27 @@ export class Api<
         method: "GET",
         query: query,
         secure: true,
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @tags LeaveRequests
+     * @name LeaveRequestsCheckNoticeCreate
+     * @request POST:/api/leave-requests/check-notice
+     * @secure
+     */
+    leaveRequestsCheckNoticeCreate: (
+      data: CheckHolidayNoticeRequestDto,
+      params: RequestParams = {},
+    ) =>
+      this.request<HolidayNoticeCheckResultDto, any>({
+        path: `/api/leave-requests/check-notice`,
+        method: "POST",
+        body: data,
+        secure: true,
+        type: ContentType.Json,
         ...params,
       }),
 
