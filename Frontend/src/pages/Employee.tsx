@@ -67,6 +67,7 @@ function Employee() {
     const [form, setForm] = useState(emptyForm);
     const [month, setMonth] = useState(new Date());
     const [bookingError, setBookingError] = useState("");
+    const [booking, setBooking] = useState(false);
     const [cancellationError, setCancellationError] = useState("");
     const { accountId, startDate, endDate, cancellationId, futureDate, transferAccountId, transferHours } = form;
     const set = (key: keyof typeof emptyForm) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
@@ -141,14 +142,16 @@ function Employee() {
         }
     }
 
-    function submitRequest() {
+    async function submitRequest() {
         const account = accounts.find(a => a.id === accountId);
         if (!user || !account || !startDate || !endDate || endDate < startDate)
             return setBookingError("Please select an account and valid dates.");
-        return submit(
+        setBooking(true);
+        await submit(
             () => createHolidayRequest(account.id, startDate, endDate),
             setBookingError, { startDate: "", endDate: "" }, "Could not submit holiday request."
         );
+        setBooking(false);
     }
 
     function submitCancellation() {
@@ -183,8 +186,10 @@ function Employee() {
                         </ChoiceField>
                         <InputField label="From" type="date" value={startDate} onChange={set("startDate")} />
                         <InputField label="To" type="date" value={endDate} onChange={set("endDate")} />
-                        <button onClick={submitRequest} disabled={!accounts.length}>Submit holiday request</button>
-                        {bookingError && <span className="employee-error">{bookingError}</span>}
+                        <div className="booking-submit">
+                            <button onClick={submitRequest} disabled={!accounts.length || booking}>Submit holiday request</button>
+                            <span className="employee-error" role="alert">{bookingError}</span>
+                        </div>
                     </Row>
 
                     <Row title="Request holiday cancellation">

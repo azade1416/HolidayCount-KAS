@@ -25,9 +25,22 @@ function CreateEmployee({ user, onClose, onCreated }: Props) {
     const submit = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
 
-        if (isEmployee && WORKDAYS.some(day => schedule[day].from >= schedule[day].to)) {
-            alert("Enter valid working hours.");
-            return;
+        const workSchedule: Partial<WeeklySchedule> = {};
+        if (isEmployee) {
+            const validTime = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
+            for (const day of WORKDAYS) {
+                const { from, to } = schedule[day];
+                if (!from && !to) continue;
+                if (!validTime.test(from) || !validTime.test(to) || from >= to) {
+                    alert(`Enter a start and end time for ${day} in HH:MM format, with the end time after the start time.`);
+                    return;
+                }
+                workSchedule[day] = { from, to };
+            }
+            if (!Object.keys(workSchedule).length) {
+                alert("Enter at least one working day.");
+                return;
+            }
         }
 
         const data = new FormData(e.currentTarget);
@@ -36,7 +49,7 @@ function CreateEmployee({ user, onClose, onCreated }: Props) {
             name: String(data.get("name")),
             email: String(data.get("email")),
             employmentType: role,
-            weeklySchedule: isEmployee ? schedule : undefined,
+            weeklySchedule: isEmployee ? workSchedule : undefined,
         };
 
         try {
@@ -93,10 +106,11 @@ function CreateEmployee({ user, onClose, onCreated }: Props) {
                                     {(["from", "to"] as const).map(field => (
                                         <input
                                             key={field}
-                                            type="time"
+                                            type="text"
+                                            placeholder="HH:MM"
+                                            aria-label={`${day} ${field}`}
                                             value={schedule[day][field]}
                                             onChange={e => update(day, field, e.target.value)}
-                                            required
                                         />
                                     ))}
                                 </div>
