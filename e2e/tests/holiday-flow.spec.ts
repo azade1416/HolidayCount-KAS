@@ -4,10 +4,12 @@ import { login, users } from "./helpers";
 const iso = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
-// A Monday and Tuesday at least two weeks ahead, and a check date one week later.
+// A Monday and Tuesday more than one month ahead (the API's notice rule), and a check date one week later.
+// Two days is never a main holiday, so the 3-month notice does not apply.
 function holidayDates() {
     const start = new Date();
-    start.setDate(start.getDate() + 14);
+    start.setMonth(start.getMonth() + 1);
+    start.setDate(start.getDate() + 2); // margin for the UTC date used by the API
     while (start.getDay() !== 1) start.setDate(start.getDate() + 1);
     const end = new Date(start);
     end.setDate(end.getDate() + 1);
