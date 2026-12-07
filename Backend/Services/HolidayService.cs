@@ -213,7 +213,7 @@ public class HolidayService : IHolidayService
         var employee = await _db.Users.FirstOrDefaultAsync(x => x.Id == userId);
         if (employee == null)
             throw new KeyNotFoundException("Employee not found.");
-        await _db.UpdateAsync(employee);
+        await _db.LockUserForUpdateAsync(userId);
         var balance = await _db.HolidayBalances.FirstOrDefaultAsync(x => x.Id == accountId && x.UserId == userId);
         if (balance == null)
             throw new KeyNotFoundException("Holiday account not found.");
@@ -657,7 +657,7 @@ public class HolidayService : IHolidayService
         var employee = await _db.Users.FirstOrDefaultAsync(x => x.Id == userId);
         if (employee == null)
             throw new KeyNotFoundException("Employee not found.");
-        await _db.UpdateAsync(employee);
+        await _db.LockUserForUpdateAsync(userId);
 
         var balance = await _db.HolidayBalances.FirstOrDefaultAsync(x => x.Id == accountId && x.UserId == userId);
         if (balance == null)
@@ -711,7 +711,15 @@ public class HolidayService : IHolidayService
 
     public async Task<LeaveRequest?> ApproveAsync(Guid requestId, Guid reviewerId)
     {
+        var userId = await _db.LeaveRequests
+            .Where(x => x.Id == requestId)
+            .Select(x => x.UserId)
+            .FirstOrDefaultAsync();
+        if (userId == Guid.Empty)
+            return null;
+
         await using var transaction = await _db.BeginTransactionAsync();
+        await _db.LockUserForUpdateAsync(userId);
         var reviewedAt = DateTime.UtcNow;
         var claimed = await _db.LeaveRequests
             .Where(x => x.Id == requestId && x.Status == LeaveRequestStatus.Pending)

@@ -1,5 +1,6 @@
 using Backend.Models;
 using LinqToDB;
+using LinqToDB.Async;
 using LinqToDB.Data;
 
 namespace Backend.Data;
@@ -22,4 +23,15 @@ public class AppDbContext : DataConnection
     public ITable<RulePreset> RulePresets => this.GetTable<RulePreset>();
     public ITable<Announcement> Announcements => this.GetTable<Announcement>();
     public ITable<ScheduleChange> ScheduleChanges => this.GetTable<ScheduleChange>();
+
+    public async Task LockUserForUpdateAsync(Guid userId)
+    {
+        // A no-op update obtains a transaction-scoped row lock shared by balance mutations.
+        var locked = await Users
+            .Where(x => x.Id == userId)
+            .Set(x => x.FullName, x => x.FullName)
+            .UpdateAsync();
+        if (locked != 1)
+            throw new InvalidOperationException($"User {userId} could not be locked.");
+    }
 }

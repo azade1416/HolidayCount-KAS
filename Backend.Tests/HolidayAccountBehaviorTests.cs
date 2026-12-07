@@ -1027,6 +1027,101 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Concurrent_approval_waits_for_schedule_conversion_and_keeps_deduction()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var adminToken = await GetAdminTokenAsync();
+        User employee;
+        HolidayBalance account;
+        LeaveRequest request;
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            employee = new User
+            {
+                FullName = "Concurrent approval employee",
+                Email = $"concurrent-approval-{Guid.NewGuid():N}@example.com",
+                PasswordHash = "unused",
+                Role = "employee"
+            };
+            await db.InsertAsync(employee);
+            account = HolidayBalancePeriods.ForDate(
+                employee.Id, HolidayAccountType.Weeks1To5, today);
+            account.EarnedHours = 80m;
+            await db.InsertAsync(account);
+            foreach (var item in Weekdays("08:00", "16:00"))
+            {
+                await db.InsertAsync(new WorkScheduleEntry
+                {
+                    UserId = employee.Id,
+                    DayOfWeek = item.Key,
+                    StartTime = TimeOnly.Parse(item.Value.From),
+                    EndTime = TimeOnly.Parse(item.Value.To),
+                    EffectiveFrom = today.AddDays(-1)
+                });
+            }
+
+            var leaveDate = today.AddMonths(2);
+            leaveDate = leaveDate.AddDays(
+                ((int)DayOfWeek.Monday - (int)leaveDate.DayOfWeek + 7) % 7);
+            request = new LeaveRequest
+            {
+                UserId = employee.Id,
+                AccountType = HolidayAccountType.Weeks1To5,
+                RequestType = LeaveRequestType.Holiday,
+                StartDate = leaveDate,
+                EndDate = leaveDate,
+                RequestedDays = 1m,
+                RequestedHours = 8m,
+                Status = LeaveRequestStatus.Pending
+            };
+            await db.InsertAsync(request);
+        }
+
+        using var lockScope = _factory.Services.CreateScope();
+        var lockDb = lockScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await using var blocker = await lockDb.BeginTransactionAsync();
+        await lockDb.LockUserForUpdateAsync(employee.Id);
+
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", adminToken);
+        var approvalTask = _client.PostAsync(
+            $"/api/leave-requests/{request.Id}/approve", null);
+        var scheduleTask = _client.PutAsJsonAsync($"/api/auth/users/{employee.Id}", new
+        {
+            workSchedule = new Dictionary<DayOfWeek, DailyScheduleDto>
+            {
+                [DayOfWeek.Monday] = new() { From = "08:00", To = "12:00" },
+                [DayOfWeek.Tuesday] = new() { From = "08:00", To = "12:00" },
+                [DayOfWeek.Wednesday] = new() { From = "08:00", To = "12:00" }
+            }
+        });
+
+        await Task.Delay(250);
+        var approvalWaitedForUserLock = !approvalTask.IsCompleted;
+        await blocker.CommitAsync();
+
+        using var approvalResponse = await approvalTask;
+        using var scheduleResponse = await scheduleTask;
+        Assert.True(approvalWaitedForUserLock,
+            "Approval must serialize with schedule conversion using the employee row lock.");
+        Assert.Equal(HttpStatusCode.OK, approvalResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, scheduleResponse.StatusCode);
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var finalAccount = await verifyDb.HolidayBalances.FirstAsync(x => x.Id == account.Id);
+        var finalRequest = await verifyDb.LeaveRequests.FirstAsync(x => x.Id == request.Id);
+        Assert.Equal(40m, finalAccount.EarnedHours);
+        Assert.Equal(4m, finalAccount.UsedHours);
+        Assert.Equal(36m,
+            finalAccount.EarnedHours - finalAccount.UsedHours - finalAccount.TransferredHours);
+        Assert.Equal(4m, finalRequest.RequestedHours);
+        Assert.Equal(LeaveRequestStatus.Approved, finalRequest.Status);
+    }
+
+    [Fact]
     public async Task Approved_transfer_is_debited_from_current_period_and_credited_to_next_period()
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
