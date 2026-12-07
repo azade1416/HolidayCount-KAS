@@ -289,6 +289,7 @@ public class AuthController : ControllerBase
         }
 
         await using var transaction = await _context.BeginTransactionAsync();
+        await _context.LockUserForUpdateAsync(user.Id);
         var oldEntries = await _context.WorkScheduleEntries
             .Where(x => x.UserId == user.Id && (x.EffectiveTo == null || x.EffectiveTo >= today))
             .ToListAsync();
