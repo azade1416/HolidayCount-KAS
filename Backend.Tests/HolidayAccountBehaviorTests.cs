@@ -753,6 +753,49 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Schedule_update_works_when_todays_rows_were_closed_by_an_older_failed_save()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Leftover schedule rows test",
+            email = $"leftover-schedule-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            workSchedule = Weekdays("08:00", "16:00")
+        });
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+
+        // The old save code (before the transaction) could leave today's rows closed with yesterday's date.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.WorkScheduleEntries
+            .Where(x => x.UserId == employeeId && x.EffectiveFrom == today)
+            .Set(x => x.EffectiveTo, today.AddDays(-1))
+            .UpdateAsync();
+
+        var update = await _client.PutAsJsonAsync($"/api/auth/users/{employeeId}", new
+        {
+            workSchedule = Weekdays("09:00", "15:00")
+        });
+
+        Assert.Equal(HttpStatusCode.OK, update.StatusCode);
+        var todayEntries = await db.WorkScheduleEntries
+            .Where(x => x.UserId == employeeId && x.EffectiveFrom == today)
+            .ToListAsync();
+        Assert.Equal(5, todayEntries.Count);
+        Assert.All(todayEntries, entry =>
+        {
+            Assert.Null(entry.EffectiveTo);
+            Assert.Equal(new TimeOnly(9, 0), entry.StartTime);
+        });
+    }
+
+    [Fact]
     public async Task Employee_schedule_can_be_updated_repeatedly_on_creation_day_and_history_is_current()
     {
         var adminToken = await GetAdminTokenAsync();
