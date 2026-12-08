@@ -581,6 +581,43 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Update_without_a_weekday_in_the_schedule_returns_400_and_keeps_the_schedule()
+    {
+        var adminToken = await GetAdminTokenAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var created = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "No weekday update test",
+            email = $"no-weekday-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            workSchedule = Weekdays("08:00", "16:00")
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var employeeId = (await created.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+
+        var empty = await _client.PutAsJsonAsync($"/api/auth/users/{employeeId}", new
+        {
+            workSchedule = new Dictionary<DayOfWeek, DailyScheduleDto>()
+        });
+        var weekendOnly = await _client.PutAsJsonAsync($"/api/auth/users/{employeeId}", new
+        {
+            workSchedule = new Dictionary<DayOfWeek, DailyScheduleDto>
+            {
+                [DayOfWeek.Saturday] = new() { From = "08:00", To = "16:00" }
+            }
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, weekendOnly.StatusCode);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(5, await db.WorkScheduleEntries.CountAsync(x =>
+            x.UserId == employeeId && x.EffectiveTo == null));
+    }
+
+    [Fact]
     public async Task User_creation_rejects_empty_or_invalid_schedules_without_writing_any_records()
     {
         var adminToken = await GetAdminTokenAsync();
@@ -1427,6 +1464,33 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     private static async Task<decimal> UsedHoursAsync(AppDbContext db, Guid userId, int earningYear)
         => (await db.HolidayBalances.FirstAsync(x => x.UserId == userId
             && x.AccountType == HolidayAccountType.Weeks1To5 && x.EarningYear == earningYear)).UsedHours;
+
+    [Fact]
+    public async Task Transfer_from_a_period_whose_usage_has_ended_returns_conflict()
+    {
+        var employee = await CreateEmployeeHiredOnAsync(new DateOnly(2024, 1, 1));
+        using var scope = _factory.Services.CreateScope();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(employee));
+        // Loading the accounts creates the periods since 2024, some already expired.
+        var accounts = await _client.GetAsync($"/api/employees/{employee.Id}/holiday-accounts");
+        Assert.Equal(HttpStatusCode.OK, accounts.StatusCode);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var expired = await db.HolidayBalances.FirstAsync(x => x.UserId == employee.Id
+            && x.AccountType == HolidayAccountType.Weeks1To5 && x.UsagePeriodEnd < today);
+
+        var response = await _client.PostAsJsonAsync("/api/leave-requests/transfer", new
+        {
+            accountId = expired.Id,
+            hours = 7.4m,
+            writtenAgreement = true
+        });
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.False(await db.LeaveRequests.AnyAsync(x =>
+            x.UserId == employee.Id && x.RequestType == LeaveRequestType.Transfer));
+    }
 
     [Fact]
     public async Task Approved_transfer_is_debited_from_current_period_and_credited_to_next_period()
