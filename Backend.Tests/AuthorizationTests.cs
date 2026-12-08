@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -8,6 +9,7 @@ using Backend.Data;
 using Backend.Models;
 using LinqToDB;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.Tokens;
 using Xunit;
 
 namespace Backend.Tests;
@@ -144,5 +146,52 @@ public class AuthorizationTests : IClassFixture<ApiFactory>
 
         // Assert: the signature no longer matches the payload, so the token is rejected
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Correctly_signed_but_expired_token_returns_401()
+    {
+        var handler = new JwtSecurityTokenHandler();
+        var validToken = await _factory.TokenForNewUser("employee");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", validToken);
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/auth/me")).StatusCode);
+
+        var original = handler.ReadJwtToken(validToken);
+        var expired = new JwtSecurityToken(
+            issuer: original.Issuer,
+            audience: original.Audiences.Single(),
+            claims: original.Claims.Where(x => x.Type is not "exp" and not "nbf" and not "iat"),
+            notBefore: DateTime.UtcNow.AddHours(-2),
+            expires: DateTime.UtcNow.AddHours(-1),
+            signingCredentials: new SigningCredentials(
+                new SymmetricSecurityKey(Encoding.UTF8.GetBytes("test-only-signing-key-at-least-32-bytes")),
+                SecurityAlgorithms.HmacSha256));
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", handler.WriteToken(expired));
+
+        var response = await _client.GetAsync("/api/auth/me");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("holiday-accounts")]
+    [InlineData("schedule")]
+    public async Task Employee_cannot_read_another_employees_private_data(string resource)
+    {
+        var owner = new User
+        {
+            FullName = "Private employee",
+            Email = $"private-{Guid.NewGuid():N}@example.com",
+            PasswordHash = "unused"
+        };
+        using (var scope = _factory.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<AppDbContext>().InsertAsync(owner);
+        var attackerToken = await _factory.TokenForNewUser("employee");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", attackerToken);
+
+        var response = await _client.GetAsync($"/api/employees/{owner.Id}/{resource}");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 }
