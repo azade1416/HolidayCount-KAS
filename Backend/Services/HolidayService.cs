@@ -607,6 +607,9 @@ public class HolidayService : IHolidayService
 
     public async Task<LeaveRequest> CreateCancellationAsync(Guid userId, Guid originalRequestId)
     {
+        // Lock the employee so parallel calls cannot both pass the pending check below.
+        await using var transaction = await _db.BeginTransactionAsync();
+        await _db.LockUserForUpdateAsync(userId);
         var original = await _db.LeaveRequests.FirstOrDefaultAsync(x =>
             x.Id == originalRequestId && x.UserId == userId
             && x.Status == LeaveRequestStatus.Approved
@@ -640,6 +643,7 @@ public class HolidayService : IHolidayService
         };
 
         await _db.InsertAsync(request);
+        await transaction.CommitAsync();
         return request;
     }
 
@@ -741,6 +745,9 @@ public class HolidayService : IHolidayService
             var original = await _db.LeaveRequests.FirstOrDefaultAsync(x => x.Id == request.OriginalRequestId);
             if (original == null)
                 throw new InvalidOperationException("Original holiday request not found.");
+            // Already cancelled by another cancellation: do not restore the hours twice.
+            if (original.Status != LeaveRequestStatus.Approved)
+                throw new InvalidOperationException("The holiday is no longer approved.");
             if (original.StartDate <= DateOnly.FromDateTime(DateTime.UtcNow))
                 throw new InvalidOperationException("A holiday cannot be cancelled after it has started.");
 
