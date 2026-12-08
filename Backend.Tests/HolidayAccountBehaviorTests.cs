@@ -859,6 +859,36 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Update_with_invalid_schedule_returns_400_and_changes_nothing()
+    {
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await GetAdminTokenAsync());
+        var createResponse = await _client.PostAsJsonAsync("/api/auth/users", new
+        {
+            fullName = "Before",
+            email = $"invalid-update-{Guid.NewGuid():N}@example.com",
+            password = "test-password-long",
+            role = "employee",
+            workSchedule = Weekdays("08:00", "16:00")
+        });
+        var employeeId = (await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
+            .GetProperty("id").GetGuid();
+
+        var updateResponse = await _client.PutAsJsonAsync($"/api/auth/users/{employeeId}", new
+        {
+            name = "After",
+            workSchedule = Weekdays("16:00", "08:00")
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, updateResponse.StatusCode);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal("Before", (await db.Users.FirstAsync(x => x.Id == employeeId)).FullName);
+        Assert.All(await db.WorkScheduleEntries.Where(x => x.UserId == employeeId).ToListAsync(),
+            entry => Assert.Equal(new TimeOnly(8, 0), entry.StartTime));
+    }
+
+    [Fact]
     public async Task Schedule_change_preserves_accrued_hours_and_reprices_future_leave()
     {
         var adminToken = await GetAdminTokenAsync();
@@ -1733,6 +1763,98 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             [DayOfWeek.Thursday] = new() { From = from, To = to },
             [DayOfWeek.Friday] = new() { From = from, To = to }
         };
+
+    [Fact]
+    public async Task Parallel_cancellation_requests_for_one_holiday_create_only_one()
+    {
+        var (employee, _, original) = await SeedHolidayToCancelAsync();
+        using var client = _factory.CreateClient();
+        using (var scope = _factory.Services.CreateScope())
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+                scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(employee));
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ =>
+            client.PostAsync($"/api/leave-requests/{original.Id}/cancel", null)));
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(1, await verifyDb.LeaveRequests.CountAsync(x => x.OriginalRequestId == original.Id
+            && x.RequestType == LeaveRequestType.Cancellation));
+        Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Created);
+    }
+
+    [Fact]
+    public async Task Second_cancellation_of_a_cancelled_holiday_returns_conflict_and_restores_once()
+    {
+        var (employee, balance, original) = await SeedHolidayToCancelAsync();
+        // Two pending cancellations, as the old race could leave them.
+        var cancellations = Enumerable.Range(0, 2).Select(_ => new LeaveRequest
+        {
+            UserId = employee.Id,
+            AccountType = balance.AccountType,
+            RequestType = LeaveRequestType.Cancellation,
+            OriginalRequestId = original.Id,
+            StartDate = original.StartDate,
+            EndDate = original.EndDate,
+            RequestedDays = 1,
+            RequestedHours = 8m
+        }).ToArray();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            foreach (var cancellation in cancellations)
+                await db.InsertAsync(cancellation);
+        }
+
+        using var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", await _factory.TokenForAccountant());
+        var first = await client.PostAsync($"/api/leave-requests/{cancellations[0].Id}/approve", null);
+        var second = await client.PostAsync($"/api/leave-requests/{cancellations[1].Id}/approve", null);
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        // 16 used: 8 for this holiday (restored once) and 8 for another holiday that stays deducted.
+        Assert.Equal(8m, (await verifyDb.HolidayBalances.FirstAsync(x => x.Id == balance.Id)).UsedHours);
+    }
+
+    // An employee with 16 used hours: two approved 8-hour holidays, the first one to cancel.
+    private async Task<(User Employee, HolidayBalance Balance, LeaveRequest Original)> SeedHolidayToCancelAsync()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var employee = new User
+        {
+            FullName = "Cancellation employee",
+            Email = $"cancellation-{Guid.NewGuid():N}@example.com",
+            PasswordHash = "unused",
+            Role = "employee"
+        };
+        var balance = HolidayBalancePeriods.ForDate(employee.Id, HolidayAccountType.Weeks1To5, today);
+        balance.EarnedHours = 80m;
+        balance.UsedHours = 16m;
+        LeaveRequest Approved(DateOnly date) => new()
+        {
+            UserId = employee.Id,
+            HolidayBalanceId = balance.Id,
+            AccountType = HolidayAccountType.Weeks1To5,
+            RequestType = LeaveRequestType.Holiday,
+            StartDate = date,
+            EndDate = date,
+            RequestedDays = 1,
+            RequestedHours = 8m,
+            Status = LeaveRequestStatus.Approved
+        };
+        var original = Approved(today.AddDays(10));
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.InsertAsync(employee);
+        await db.InsertAsync(balance);
+        await db.InsertAsync(original);
+        await db.InsertAsync(Approved(today.AddDays(20)));
+        return (employee, balance, original);
+    }
 
     private async Task<(Guid UserId, string Token, Guid AccountId)> CreateNoticeEmployeeAsync(
         DateOnly employmentStart,
