@@ -43,7 +43,9 @@ public class HolidayAccountsController : ControllerBase
             accrued = new { hours = x.EarnedHours },
             used = new { hours = x.UsedHours },
             remaining = new { hours = x.EarnedHours - x.UsedHours - x.TransferredHours },
-            eligibleDate = x.UsagePeriodStart.ToString("yyyy-MM-dd")
+            eligibleDate = x.UsagePeriodStart.ToString("yyyy-MM-dd"),
+            // Last day the hours can be used: the client hides expired periods from its lists.
+            usableUntil = x.UsagePeriodEnd.ToString("yyyy-MM-dd")
         }));
     }
 

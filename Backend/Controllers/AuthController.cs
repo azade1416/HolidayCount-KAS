@@ -199,6 +199,17 @@ public class AuthController : ControllerBase
             && await _context.Users.AnyAsync(u => u.Email == dto.Email && u.Id != id))
             return BadRequest(new { message = "Email is already taken" });
 
+        // Check the schedule before saving anything, so a bad schedule leaves the user unchanged.
+        if (dto.WorkSchedule != null && dto.WorkSchedule.Values.Any(day =>
+                !TimeOnly.TryParse(day.From, out var start)
+                || !TimeOnly.TryParse(day.To, out var end)
+                || start >= end))
+            return BadRequest(new { message = "The work schedule is invalid." });
+        // Same rule as when creating: without a weekday no holiday can be earned from next month.
+        if (dto.WorkSchedule != null
+            && !dto.WorkSchedule.Keys.Any(day => day is not DayOfWeek.Saturday and not DayOfWeek.Sunday))
+            return BadRequest(new { message = "At least one weekday work schedule is required." });
+
         if (!string.IsNullOrEmpty(dto.Password))
             targetUser.PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password);
 
@@ -290,8 +301,10 @@ public class AuthController : ControllerBase
 
         await using var transaction = await _context.BeginTransactionAsync();
         await _context.LockUserForUpdateAsync(user.Id);
+        // Also pick up today's rows closed by an older failed save, so we update them instead of inserting duplicates.
         var oldEntries = await _context.WorkScheduleEntries
-            .Where(x => x.UserId == user.Id && (x.EffectiveTo == null || x.EffectiveTo >= today))
+            .Where(x => x.UserId == user.Id
+                && (x.EffectiveTo == null || x.EffectiveTo >= today || x.EffectiveFrom == today))
             .ToListAsync();
         var futureHolidayRequests = await _context.LeaveRequests
             .Where(x => x.UserId == user.Id
