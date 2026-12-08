@@ -1466,6 +1466,26 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             && x.AccountType == HolidayAccountType.Weeks1To5 && x.EarningYear == earningYear)).UsedHours;
 
     [Fact]
+    public async Task Holiday_accounts_include_the_last_usable_day_of_each_period()
+    {
+        var employee = await CreateEmployeeHiredOnAsync(new DateOnly(2024, 1, 1));
+        using var scope = _factory.Services.CreateScope();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(employee));
+
+        var response = await _client.GetAsync($"/api/employees/{employee.Id}/holiday-accounts");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var accounts = (await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement[]>())!;
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var balances = await db.HolidayBalances.Where(x => x.UserId == employee.Id).ToListAsync();
+        // The client uses this date to hide expired periods from its lists.
+        Assert.All(accounts, account => Assert.Equal(
+            balances.Single(x => x.Id == account.GetProperty("id").GetGuid()).UsagePeriodEnd.ToString("yyyy-MM-dd"),
+            account.GetProperty("usableUntil").GetString()));
+    }
+
+    [Fact]
     public async Task Transfer_from_a_period_whose_usage_has_ended_returns_conflict()
     {
         var employee = await CreateEmployeeHiredOnAsync(new DateOnly(2024, 1, 1));
