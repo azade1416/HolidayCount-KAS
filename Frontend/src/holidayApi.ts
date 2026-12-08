@@ -186,7 +186,7 @@ export async function getHolidayAccounts(employeeId: string): Promise<MockHolida
     return responseData<MockHolidayAccount[]>(api.employeesHolidayAccountsList(employeeId));
 }
 
-export type FutureBalance = { id: string; name: string; remainingHours: number };
+export type FutureBalance = { id: string; name: string; remainingHours: number; usableFrom: string; isUsable: boolean };
 
 export function getFutureBalance(date: string) {
     return responseData<FutureBalance[]>(api.holidayAccountsFutureBalanceList({ date }));
