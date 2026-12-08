@@ -41,9 +41,9 @@ test("approved holiday lowers the employee's future balance", async ({ browser }
     await account.selectOption({ index: 1 });
     await employee.getByLabel("From", { exact: true }).fill(start);
     await employee.getByLabel("To", { exact: true }).fill(end);
-    // Wait until the API has stored the request.
+    // Wait until the API has stored the request (exact path, so the earlier check-notice call does not count).
     await Promise.all([
-        employee.waitForResponse(r => r.url().includes("/api/leave-requests") && r.request().method() === "POST" && r.ok()),
+        employee.waitForResponse(r => new URL(r.url()).pathname === "/api/leave-requests" && r.request().method() === "POST" && r.ok()),
         employee.getByRole("button", { name: "Submit holiday request" }).click()
     ]);
 

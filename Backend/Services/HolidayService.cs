@@ -74,6 +74,9 @@ public class HolidayService : IHolidayService
     {
         var user = await _db.Users.FirstOrDefaultAsync(x => x.Id == userId)
             ?? throw new KeyNotFoundException("Employee not found.");
+        // One caller at a time per employee: parallel page loads would insert the same period or month twice.
+        await using var transaction = await _db.BeginTransactionAsync();
+        await _db.LockUserForUpdateAsync(userId);
         foreach (var accountType in new[] { HolidayAccountType.Weeks1To5, HolidayAccountType.Week6 })
         {
             var period = HolidayBalancePeriods.ForDate(
@@ -119,7 +122,6 @@ public class HolidayService : IHolidayService
 
                 var earnedHours = CalculateMonthlyAccrualHours(
                     rate, averageWeeklyHours, month, user.EmploymentStartDate, balance.EarningPeriodStart);
-                await using var transaction = await _db.BeginTransactionAsync();
                 await _db.InsertAsync(new MonthlyAccrual
                 {
                     Id = Guid.NewGuid(),
@@ -146,10 +148,10 @@ public class HolidayService : IHolidayService
                     Units = earnedHours,
                     Notes = $"Monthly accrual: {rate:0.00} days at {averageDayHours:0.00} hours per workday."
                 });
-                await transaction.CommitAsync();
                 month = month.AddMonths(1);
             }
         }
+        await transaction.CommitAsync();
     }
 
     public async Task<decimal> ProjectAccruedHoursAsync(Guid userId, HolidayBalance balance, DateOnly throughDate)

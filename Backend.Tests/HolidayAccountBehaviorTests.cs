@@ -1122,6 +1122,56 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Parallel_accrual_calls_for_a_new_employee_do_not_fail_or_double_count()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var employee = new User
+        {
+            FullName = "Parallel accrual employee",
+            Email = $"parallel-accrual-{Guid.NewGuid():N}@example.com",
+            PasswordHash = "unused",
+            Role = "employee",
+            EmploymentStartDate = new DateOnly(2024, 3, 1)
+        };
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.InsertAsync(employee);
+            foreach (var item in Weekdays("08:00", "16:00"))
+                await db.InsertAsync(new WorkScheduleEntry
+                {
+                    UserId = employee.Id,
+                    DayOfWeek = item.Key,
+                    StartTime = TimeOnly.Parse(item.Value.From),
+                    EndTime = TimeOnly.Parse(item.Value.To),
+                    EffectiveFrom = employee.EmploymentStartDate
+                });
+        }
+
+        // Same situation as the first page load: several requests create the accruals at the same time.
+        async Task EnsureInOwnScopeAsync()
+        {
+            using var scope = _factory.Services.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IHolidayService>()
+                .EnsureAccrualsAsync(employee.Id, today);
+        }
+        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => EnsureInOwnScopeAsync()));
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var balances = await verifyDb.HolidayBalances.Where(x => x.UserId == employee.Id).ToListAsync();
+        Assert.NotEmpty(balances);
+        foreach (var balance in balances)
+        {
+            // Invariant: the balance holds exactly the sum of its monthly accruals.
+            var accrued = await verifyDb.MonthlyAccruals
+                .Where(x => x.HolidayBalanceId == balance.Id)
+                .SumAsync(x => x.EarnedHours);
+            Assert.Equal(accrued, balance.EarnedHours);
+        }
+    }
+
+    [Fact]
     public async Task Approved_transfer_is_debited_from_current_period_and_credited_to_next_period()
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
