@@ -2,6 +2,7 @@ using Backend.Data;
 using Backend.Models;
 using Backend.Services;
 using LinqToDB;
+using LinqToDB.Async;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,5 +44,16 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         };
         await scope.ServiceProvider.GetRequiredService<AppDbContext>().InsertAsync(user);
         return scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(user);
+    }
+
+    // 4. Token for the accountant. Only one can exist (unique index), so tests share it.
+    public async Task<string> TokenForAccountant()
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var accountant = await db.Users.FirstOrDefaultAsync(x => x.Role == "accountant");
+        if (accountant == null)
+            return await TokenForNewUser("accountant");
+        return scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(accountant);
     }
 }

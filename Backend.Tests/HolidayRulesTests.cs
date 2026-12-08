@@ -334,15 +334,8 @@ public class HolidayRulesTests : IClassFixture<ApiFactory>
             .GetProperty("remainingHours").GetDecimal();
     }
 
-    private async Task<string> GetReviewerTokenAsync()
-    {
-        using var scope = _factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var reviewer = await db.Users.FirstOrDefaultAsync(x => x.Role == "accountant")
-            ?? await db.Users.FirstOrDefaultAsync(x => x.Role == "admin")
-            ?? throw new InvalidOperationException("No reviewer account exists in the test database.");
-        return scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(reviewer);
-    }
+    // Only the accountant reviews requests; each test creates its own, so tests do not depend on each other.
+    private Task<string> GetReviewerTokenAsync() => _factory.TokenForAccountant();
 
     private async Task<(User User, string Token, HolidayBalance[] Accounts)> CreateEmployeeAsync(
         bool accrualPeriodStartsTwoMonthsAgo)
