@@ -297,8 +297,10 @@ public class AuthController : ControllerBase
 
         await using var transaction = await _context.BeginTransactionAsync();
         await _context.LockUserForUpdateAsync(user.Id);
+        // Also pick up today's rows closed by an older failed save, so we update them instead of inserting duplicates.
         var oldEntries = await _context.WorkScheduleEntries
-            .Where(x => x.UserId == user.Id && (x.EffectiveTo == null || x.EffectiveTo >= today))
+            .Where(x => x.UserId == user.Id
+                && (x.EffectiveTo == null || x.EffectiveTo >= today || x.EffectiveFrom == today))
             .ToListAsync();
         var futureHolidayRequests = await _context.LeaveRequests
             .Where(x => x.UserId == user.Id
