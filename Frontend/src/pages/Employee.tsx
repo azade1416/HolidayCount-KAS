@@ -12,6 +12,8 @@ import { holidayBalanceCells, holidayBalanceColumns } from "../employee";
 import HolidayCalendar, { MonthNavigation } from "./HolidayCalendar";
 
 const emptyForm = { accountId: "", startDate: "", endDate: "", cancellationId: "", futureDate: "", transferAccountId: "", transferHours: "" };
+// Expired periods cannot be booked or transferred, so the lists leave them out.
+const isOpen = (account: MockHolidayAccount) => account.usableUntil >= new Date().toISOString().split("T")[0];
 
 function Row({ title, onSubmit, children }: {
     title: string; onSubmit?: (event: FormEvent<HTMLFormElement>) => void; children: ReactNode;
@@ -86,7 +88,8 @@ function Employee() {
         setAccounts(accounts);
         setApproved(approved);
         setEmployees(employees);
-        setForm(f => ({ ...f, accountId: accounts.some(a => a.id === f.accountId) ? f.accountId : accounts[0]?.id ?? "" }));
+        const open = accounts.filter(isOpen);
+        setForm(f => ({ ...f, accountId: open.some(a => a.id === f.accountId) ? f.accountId : open[0]?.id ?? "" }));
         setHistory(history);
     }
 
@@ -103,7 +106,7 @@ function Employee() {
     const [writtenAgreement, setWrittenAgreement] = useState(false);
     const [transfer, setTransfer] = useState<{ loading?: boolean; submitted?: boolean; error?: string }>({});
 
-    const canTransfer = accounts.some(a => a.id === transferAccountId) && writtenAgreement && !transfer.loading;
+    const canTransfer = accounts.filter(isOpen).some(a => a.id === transferAccountId) && writtenAgreement && !transfer.loading;
 
     async function calculateFutureBalance(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -182,7 +185,8 @@ function Employee() {
                     <Row title="Book holiday">
                         <ChoiceField label="Holiday account" placeholder="Select holiday account"
                                      value={accountId} onChange={set("accountId")}>
-                            {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                            {/* The date tells two Weeks 1–5 periods apart */}
+                            {accounts.filter(isOpen).map(a => <option key={a.id} value={a.id}>{a.name} ({a.eligibleDate})</option>)}
                         </ChoiceField>
                         <InputField label="From" type="date" value={startDate} onChange={set("startDate")} />
                         <InputField label="To" type="date" value={endDate} onChange={set("endDate")} />
@@ -230,7 +234,7 @@ function Employee() {
                     <Row title="Unused holiday transfer" onSubmit={submitTransfer}>
                         <ChoiceField label="Holiday account" placeholder="Select holiday account" value={transferAccountId}
                                      required disabled={transfer.loading} onChange={set("transferAccountId")}>
-                            {accounts.map(a => <option key={a.id} value={a.id}>
+                            {accounts.filter(isOpen).map(a => <option key={a.id} value={a.id}>
                                 {a.name} ({a.eligibleDate}, {a.remaining.hours.toFixed(2)} hours left)
                             </option>)}
                         </ChoiceField>

@@ -49,6 +49,7 @@ export interface MockHolidayAccount {
     used: MockHolidayBalance;
     remaining: MockHolidayBalance;
     eligibleDate: string;
+    usableUntil: string;
 }
 
 export const holidayBalanceColumns = ["Holiday account", "Accrued holiday", "Used holiday", "Total holiday left", "Eligible date"];
