@@ -1172,6 +1172,87 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Approval_and_cancellation_use_the_selected_period_when_two_periods_overlap()
+    {
+        // Weeks 1-5 periods overlap from September to December: in October of year Y+1
+        // both the current period (earned from Y) and the next one (earned from Y+1) are usable.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var currentYear = today.Month >= 9 ? today.Year : today.Year - 1;
+        var employee = await CreateEmployeeHiredOnAsync(new DateOnly(currentYear, 9, 1));
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+        await holidays.EnsureAccrualsAsync(employee.Id, today);
+        // The next period already exists, as after an approved transfer.
+        var selected = HolidayBalancePeriods.ForDate(
+            employee.Id, HolidayAccountType.Weeks1To5, new DateOnly(currentYear + 1, 9, 1));
+        selected.EarnedHours = 80m;
+        await db.InsertAsync(selected);
+        var monday = new DateOnly(currentYear + 1, 10, 1);
+        while (monday.DayOfWeek != DayOfWeek.Monday) monday = monday.AddDays(1);
+
+        var request = await holidays.CreateHolidayAsync(employee.Id, selected.Id, monday, monday.AddDays(1));
+        await holidays.ApproveAsync(request.Id, employee.Id);
+        Assert.Equal(16m, await UsedHoursAsync(db, employee.Id, currentYear + 1));
+        Assert.Equal(0m, await UsedHoursAsync(db, employee.Id, currentYear));
+
+        var cancellation = await holidays.CreateCancellationAsync(employee.Id, request.Id);
+        await holidays.ApproveAsync(cancellation.Id, employee.Id);
+        Assert.Equal(0m, await UsedHoursAsync(db, employee.Id, currentYear + 1));
+        Assert.Equal(0m, await UsedHoursAsync(db, employee.Id, currentYear));
+    }
+
+    [Fact]
+    public async Task Future_balance_does_not_list_expired_periods()
+    {
+        // The 2025 Weeks 1-5 period can be used only until 31 December 2026.
+        var employee = await CreateEmployeeHiredOnAsync(new DateOnly(2025, 9, 1));
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
+        Assert.True(date > new DateOnly(2026, 12, 31));
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(employee));
+
+        var response = await _client.GetAsync($"/api/holiday-accounts/future-balance?date={date:yyyy-MM-dd}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var expired = await db.HolidayBalances.FirstAsync(x => x.UserId == employee.Id
+            && x.AccountType == HolidayAccountType.Weeks1To5 && x.EarningYear == 2025);
+        var accounts = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement[]>();
+        Assert.DoesNotContain(accounts!, x => x.GetProperty("id").GetGuid() == expired.Id);
+    }
+
+    private async Task<User> CreateEmployeeHiredOnAsync(DateOnly hired)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var employee = new User
+        {
+            FullName = "Period choice employee",
+            Email = $"period-choice-{Guid.NewGuid():N}@example.com",
+            PasswordHash = "unused",
+            Role = "employee",
+            EmploymentStartDate = hired
+        };
+        await db.InsertAsync(employee);
+        foreach (var item in Weekdays("08:00", "16:00"))
+            await db.InsertAsync(new WorkScheduleEntry
+            {
+                UserId = employee.Id,
+                DayOfWeek = item.Key,
+                StartTime = TimeOnly.Parse(item.Value.From),
+                EndTime = TimeOnly.Parse(item.Value.To),
+                EffectiveFrom = hired
+            });
+        return employee;
+    }
+
+    private static async Task<decimal> UsedHoursAsync(AppDbContext db, Guid userId, int earningYear)
+        => (await db.HolidayBalances.FirstAsync(x => x.UserId == userId
+            && x.AccountType == HolidayAccountType.Weeks1To5 && x.EarningYear == earningYear)).UsedHours;
+
+    [Fact]
     public async Task Approved_transfer_is_debited_from_current_period_and_credited_to_next_period()
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
