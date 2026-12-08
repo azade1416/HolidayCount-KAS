@@ -671,6 +671,9 @@ public class HolidayService : IHolidayService
             throw new KeyNotFoundException("Holiday account not found.");
         if (balance.AccountType != HolidayAccountType.Weeks1To5)
             throw new InvalidOperationException("Only the Weeks 1–5 balance can be transferred.");
+        // Hours can only be moved on while their usage period is still open (until 31 December).
+        if (balance.UsagePeriodEnd < today)
+            throw new InvalidOperationException("The usage period of this balance has ended.");
 
         var pendingHours = await _db.LeaveRequests
             .Where(x => x.UserId == userId

@@ -205,6 +205,10 @@ public class AuthController : ControllerBase
                 || !TimeOnly.TryParse(day.To, out var end)
                 || start >= end))
             return BadRequest(new { message = "The work schedule is invalid." });
+        // Same rule as when creating: without a weekday no holiday can be earned from next month.
+        if (dto.WorkSchedule != null
+            && !dto.WorkSchedule.Keys.Any(day => day is not DayOfWeek.Saturday and not DayOfWeek.Sunday))
+            return BadRequest(new { message = "At least one weekday work schedule is required." });
 
         if (!string.IsNullOrEmpty(dto.Password))
             targetUser.PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password);
