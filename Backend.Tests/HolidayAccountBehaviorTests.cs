@@ -567,16 +567,7 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         foreach (var role in new[] { "admin", "accountant" })
         {
             if (role == "accountant")
-            {
-                using var scope = _factory.Services.CreateScope();
-                await scope.ServiceProvider.GetRequiredService<AppDbContext>().InsertAsync(new User
-                {
-                    FullName = "Existing accountant",
-                    Email = $"existing-accountant-{Guid.NewGuid():N}@example.com",
-                    PasswordHash = "unused",
-                    Role = "accountant"
-                });
-            }
+                await _factory.TokenForAccountant(); // makes sure the one accountant exists
 
             var response = await _client.PostAsJsonAsync("/api/auth/users", new
             {
@@ -948,9 +939,11 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             .GetProperty("id").GetGuid();
         var approvedId = (await approvedResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
             .GetProperty("id").GetGuid();
-        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await _factory.TokenForAccountant());
         var approvalResponse = await _client.PostAsync($"/api/leave-requests/{approvedId}/approve", null);
         Assert.Equal(HttpStatusCode.OK, approvalResponse.StatusCode);
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
 
         using (var preChangeScope = _factory.Services.CreateScope())
         {
@@ -1084,9 +1077,13 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         await using var blocker = await lockDb.BeginTransactionAsync();
         await lockDb.LockUserForUpdateAsync(employee.Id);
 
+        // Only the accountant approves; the admin changes the schedule at the same time.
+        var accountantClient = _factory.CreateClient();
+        accountantClient.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await _factory.TokenForAccountant());
         _client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", adminToken);
-        var approvalTask = _client.PostAsync(
+        var approvalTask = accountantClient.PostAsync(
             $"/api/leave-requests/{request.Id}/approve", null);
         var scheduleTask = _client.PutAsJsonAsync($"/api/auth/users/{employee.Id}", new
         {
@@ -1172,6 +1169,193 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Approval_and_cancellation_use_the_selected_period_when_two_periods_overlap()
+    {
+        // Weeks 1-5 periods overlap from September to December: in October of year Y+1
+        // both the current period (earned from Y) and the next one (earned from Y+1) are usable.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var currentYear = today.Month >= 9 ? today.Year : today.Year - 1;
+        var employee = await CreateEmployeeHiredOnAsync(new DateOnly(currentYear, 9, 1));
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+        await holidays.EnsureAccrualsAsync(employee.Id, today);
+        // The next period already exists, as after an approved transfer.
+        var selected = HolidayBalancePeriods.ForDate(
+            employee.Id, HolidayAccountType.Weeks1To5, new DateOnly(currentYear + 1, 9, 1));
+        selected.EarnedHours = 80m;
+        await db.InsertAsync(selected);
+        var monday = new DateOnly(currentYear + 1, 10, 1);
+        while (monday.DayOfWeek != DayOfWeek.Monday) monday = monday.AddDays(1);
+
+        var request = await holidays.CreateHolidayAsync(employee.Id, selected.Id, monday, monday.AddDays(1));
+        await holidays.ApproveAsync(request.Id, employee.Id);
+        Assert.Equal(16m, await UsedHoursAsync(db, employee.Id, currentYear + 1));
+        Assert.Equal(0m, await UsedHoursAsync(db, employee.Id, currentYear));
+
+        var cancellation = await holidays.CreateCancellationAsync(employee.Id, request.Id);
+        await holidays.ApproveAsync(cancellation.Id, employee.Id);
+        Assert.Equal(0m, await UsedHoursAsync(db, employee.Id, currentYear + 1));
+        Assert.Equal(0m, await UsedHoursAsync(db, employee.Id, currentYear));
+    }
+
+    [Fact]
+    public async Task Future_balance_does_not_list_expired_periods()
+    {
+        // The 2025 Weeks 1-5 period can be used only until 31 December 2026.
+        var employee = await CreateEmployeeHiredOnAsync(new DateOnly(2025, 9, 1));
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
+        Assert.True(date > new DateOnly(2026, 12, 31));
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(employee));
+
+        var response = await _client.GetAsync($"/api/holiday-accounts/future-balance?date={date:yyyy-MM-dd}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var expired = await db.HolidayBalances.FirstAsync(x => x.UserId == employee.Id
+            && x.AccountType == HolidayAccountType.Weeks1To5 && x.EarningYear == 2025);
+        var accounts = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement[]>();
+        Assert.DoesNotContain(accounts!, x => x.GetProperty("id").GetGuid() == expired.Id);
+    }
+
+    [Fact]
+    public async Task Future_balance_projects_periods_after_1_january_and_1_september()
+    {
+        // Hired at the start of the current Weeks 1-5 period (year Y); forecast on 15 October Y+1.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var y = today.Month >= 9 ? today.Year : today.Year - 1;
+        var employee = await CreateEmployeeHiredOnAsync(new DateOnly(y, 9, 1));
+        var date = new DateOnly(y + 1, 10, 15);
+
+        var accounts = await GetFutureBalanceAsync(employee, date);
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var weeksMonth = await MonthlyAccrualAsync(db, employee.Id, HolidayAccountType.Weeks1To5, y);
+        var week6Month = await MonthlyAccrualAsync(db, employee.Id, HolidayAccountType.Week6, y);
+        // Next Weeks 1-5 period (from 1 Sep Y+1): September and October, already usable.
+        var nextWeeks = Account(accounts, "Weeks 1–5", new DateOnly(y + 1, 9, 1));
+        Assert.Equal(2 * weeksMonth, nextWeeks.GetProperty("accruedHours").GetDecimal());
+        Assert.True(nextWeeks.GetProperty("isUsable").GetBoolean());
+        // Week 6 earned from 1 Jan Y+1: ten months, usable only from 1 May Y+2.
+        var nextWeek6 = Account(accounts, "Week 6", new DateOnly(y + 2, 5, 1));
+        Assert.Equal(10 * week6Month, nextWeek6.GetProperty("accruedHours").GetDecimal());
+        Assert.False(nextWeek6.GetProperty("isUsable").GetBoolean());
+        // Week 6 earned in Y is usable on that date.
+        Assert.True(Account(accounts, "Week 6", new DateOnly(y + 1, 5, 1)).GetProperty("isUsable").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Future_balance_deducts_an_approved_holiday_only_from_its_period_and_restores_it_once()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var y = today.Month >= 9 ? today.Year : today.Year - 1;
+        var employee = await CreateEmployeeHiredOnAsync(new DateOnly(y, 9, 1));
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var holidays = scope.ServiceProvider.GetRequiredService<IHolidayService>();
+        await holidays.EnsureAccrualsAsync(employee.Id, today);
+        var next = HolidayBalancePeriods.ForDate(
+            employee.Id, HolidayAccountType.Weeks1To5, new DateOnly(y + 1, 9, 1));
+        next.EarnedHours = 80m;
+        await db.InsertAsync(next);
+        var monday = new DateOnly(y + 1, 10, 1);
+        while (monday.DayOfWeek != DayOfWeek.Monday) monday = monday.AddDays(1);
+        var request = await holidays.CreateHolidayAsync(employee.Id, next.Id, monday, monday.AddDays(1));
+        await holidays.ApproveAsync(request.Id, employee.Id);
+        var date = new DateOnly(y + 1, 11, 30);
+
+        // Both periods are usable on that date, but the 16 hours belong only to the selected one.
+        var accounts = await GetFutureBalanceAsync(employee, date);
+        Assert.Equal(16m, Account(accounts, "Weeks 1–5", next.UsagePeriodStart).GetProperty("usedHours").GetDecimal());
+        Assert.Equal(16m, accounts.Sum(x => x.GetProperty("usedHours").GetDecimal()));
+
+        var cancellation = await holidays.CreateCancellationAsync(employee.Id, request.Id);
+        await holidays.ApproveAsync(cancellation.Id, employee.Id);
+        accounts = await GetFutureBalanceAsync(employee, date);
+        Assert.Equal(0m, accounts.Sum(x => x.GetProperty("usedHours").GetDecimal()));
+    }
+
+    [Fact]
+    public async Task Future_balance_forecast_does_not_write_accruals_or_change_balances()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var employee = await CreateEmployeeHiredOnAsync(new DateOnly(today.Year - 1, 9, 1));
+        // First call accrues up to today; the second one only forecasts.
+        await GetFutureBalanceAsync(employee, today);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        async Task<(int Accruals, int Balances, decimal Earned)> SnapshotAsync()
+        {
+            var balances = await db.HolidayBalances.Where(x => x.UserId == employee.Id).ToListAsync();
+            var ids = balances.Select(x => x.Id).ToList();
+            var accruals = await db.MonthlyAccruals.CountAsync(x => ids.Contains(x.HolidayBalanceId));
+            return (accruals, balances.Count, balances.Sum(x => x.EarnedHours));
+        }
+        var before = await SnapshotAsync();
+
+        await GetFutureBalanceAsync(employee, today.AddYears(2));
+
+        Assert.Equal(before, await SnapshotAsync());
+    }
+
+    private async Task<System.Text.Json.JsonElement[]> GetFutureBalanceAsync(User employee, DateOnly date)
+    {
+        using var scope = _factory.Services.CreateScope();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            scope.ServiceProvider.GetRequiredService<ITokenService>().GenerateToken(employee));
+        var response = await _client.GetAsync($"/api/holiday-accounts/future-balance?date={date:yyyy-MM-dd}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement[]>())!;
+    }
+
+    private static System.Text.Json.JsonElement Account(
+        System.Text.Json.JsonElement[] accounts, string name, DateOnly usableFrom)
+        => Assert.Single(accounts, x => x.GetProperty("name").GetString() == name
+            && x.GetProperty("usableFrom").GetString() == usableFrom.ToString("yyyy-MM-dd"));
+
+    private static async Task<decimal> MonthlyAccrualAsync(
+        AppDbContext db, Guid userId, HolidayAccountType type, int earningYear)
+    {
+        var balance = await db.HolidayBalances.FirstAsync(x => x.UserId == userId
+            && x.AccountType == type && x.EarningYear == earningYear);
+        // A full month in the middle of the period (no partial first month).
+        return (await db.MonthlyAccruals.Where(x => x.HolidayBalanceId == balance.Id)
+            .OrderByDescending(x => x.AccrualMonth).FirstAsync()).EarnedHours;
+    }
+
+    private async Task<User> CreateEmployeeHiredOnAsync(DateOnly hired)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var employee = new User
+        {
+            FullName = "Period choice employee",
+            Email = $"period-choice-{Guid.NewGuid():N}@example.com",
+            PasswordHash = "unused",
+            Role = "employee",
+            EmploymentStartDate = hired
+        };
+        await db.InsertAsync(employee);
+        foreach (var item in Weekdays("08:00", "16:00"))
+            await db.InsertAsync(new WorkScheduleEntry
+            {
+                UserId = employee.Id,
+                DayOfWeek = item.Key,
+                StartTime = TimeOnly.Parse(item.Value.From),
+                EndTime = TimeOnly.Parse(item.Value.To),
+                EffectiveFrom = hired
+            });
+        return employee;
+    }
+
+    private static async Task<decimal> UsedHoursAsync(AppDbContext db, Guid userId, int earningYear)
+        => (await db.HolidayBalances.FirstAsync(x => x.UserId == userId
+            && x.AccountType == HolidayAccountType.Weeks1To5 && x.EarningYear == earningYear)).UsedHours;
+
+    [Fact]
     public async Task Approved_transfer_is_debited_from_current_period_and_credited_to_next_period()
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
@@ -1234,7 +1418,7 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
             .GetProperty("id").GetGuid();
 
         _client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", await GetAdminTokenAsync());
+            new AuthenticationHeaderValue("Bearer", await _factory.TokenForAccountant());
         var approvalResponse = await _client.PostAsync(
             $"/api/leave-requests/{transferId}/approve", null);
         Assert.Equal(HttpStatusCode.OK, approvalResponse.StatusCode);
@@ -1330,7 +1514,7 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         var transferId = (await firstTransfer.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>())
             .GetProperty("id").GetGuid();
         _client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", await GetAdminTokenAsync());
+            new AuthenticationHeaderValue("Bearer", await _factory.TokenForAccountant());
         var approval = await _client.PostAsync($"/api/leave-requests/{transferId}/approve", null);
         Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
 
@@ -1513,7 +1697,7 @@ public class HolidayAccountBehaviorTests : IClassFixture<ApiFactory>
         }
 
         _client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", await GetAdminTokenAsync());
+            new AuthenticationHeaderValue("Bearer", await _factory.TokenForAccountant());
         var approval = await _client.PostAsync(
             $"/api/leave-requests/{pendingCancellation.Id}/approve", null);
         Assert.Equal(HttpStatusCode.Conflict, approval.StatusCode);

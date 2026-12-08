@@ -62,6 +62,23 @@ public class AuthorizationTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Admin_cannot_approve_or_reject_leave_requests()
+    {
+        // Arrange: a logged-in admin (system owner, not the accountant)
+        var token = await _factory.TokenForNewUser("admin");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var requestId = Guid.NewGuid();
+
+        // Act
+        var approve = await _client.PostAsync($"/api/leave-requests/{requestId}/approve", null);
+        var reject = await _client.PostAsJsonAsync($"/api/leave-requests/{requestId}/reject", new { reason = "No" });
+
+        // Assert: only the accountant reviews requests
+        Assert.Equal(HttpStatusCode.Forbidden, approve.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, reject.StatusCode);
+    }
+
+    [Fact]
     public async Task Employee_cannot_read_another_employees_leave_request()
     {
         // Arrange: seed employee A's request directly; this test targets read authorization.

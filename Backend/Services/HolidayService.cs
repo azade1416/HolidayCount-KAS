@@ -295,6 +295,7 @@ public class HolidayService : IHolidayService
             Id = Guid.NewGuid(),
             UserId = userId,
             AccountType = balance.AccountType,
+            HolidayBalanceId = balance.Id,
             RequestType = LeaveRequestType.Holiday,
             StartDate = startDate,
             EndDate = endDate,
@@ -339,20 +340,22 @@ public class HolidayService : IHolidayService
         decimal futureApprovedHours = 0;
         decimal futureApprovedTransfers = 0;
         decimal pendingHoursThroughEnd = 0;
+        // Each request counts only in the balance it belongs to (see HolidayBalancePeriods.OwnerId).
+        var allBalances = await _db.HolidayBalances.Where(x => x.UserId == userId).ToListAsync();
+        var allApproved = await _db.LeaveRequests
+            .Where(x => x.UserId == userId
+                && x.Status == LeaveRequestStatus.Approved
+                && (x.RequestType == LeaveRequestType.Holiday
+                    || x.RequestType == LeaveRequestType.Transfer))
+            .ToListAsync();
 
         foreach (var account in balances)
         {
             projectedEarnedHours += await ProjectAccruedHoursAsync(userId, account, earningPeriodEnd);
 
-            var approvedRequests = await _db.LeaveRequests
-                .Where(x => x.UserId == userId
-                    && x.AccountType == account.AccountType
-                    && x.Status == LeaveRequestStatus.Approved
-                    && (x.RequestType == LeaveRequestType.Holiday
-                        || x.RequestType == LeaveRequestType.Transfer)
-                    && account.UsagePeriodStart <= x.StartDate
-                    && account.UsagePeriodEnd >= x.EndDate)
-                .ToListAsync();
+            var approvedRequests = allApproved
+                .Where(x => HolidayBalancePeriods.OwnerId(x, allBalances) == account.Id)
+                .ToList();
             foreach (var request in approvedRequests.Where(x => x.StartDate > earningPeriodEnd))
             {
                 if (request.RequestType == LeaveRequestType.Holiday)
@@ -373,9 +376,7 @@ public class HolidayService : IHolidayService
             }
 
             foreach (var request in pendingRequests.Where(x =>
-                         x.AccountType == account.AccountType
-                         && account.UsagePeriodStart <= x.StartDate
-                         && account.UsagePeriodEnd >= x.EndDate))
+                         HolidayBalancePeriods.OwnerId(x, allBalances) == account.Id))
             {
                 pendingHoursThroughEnd += await GetHoursThroughDateAsync(
                     userId, request, earningPeriodEnd);
@@ -698,6 +699,7 @@ public class HolidayService : IHolidayService
             Id = Guid.NewGuid(),
             UserId = userId,
             AccountType = balance.AccountType,
+            HolidayBalanceId = balance.Id,
             RequestType = LeaveRequestType.Transfer,
             StartDate = balance.UsagePeriodEnd,
             EndDate = balance.UsagePeriodEnd,
@@ -747,9 +749,12 @@ public class HolidayService : IHolidayService
             original.ReviewedByUserId = reviewerId;
             await _db.UpdateAsync(original);
 
-            var originalBalance = await _db.HolidayBalances.FirstOrDefaultAsync(x =>
-                x.UserId == original.UserId && x.AccountType == original.AccountType
-                && x.UsagePeriodStart <= original.StartDate && x.UsagePeriodEnd >= original.EndDate);
+            // Restore the period the holiday was deducted from (old requests have no id: match by dates).
+            var originalBalance = original.HolidayBalanceId != null
+                ? await _db.HolidayBalances.FirstOrDefaultAsync(x => x.Id == original.HolidayBalanceId)
+                : await _db.HolidayBalances.FirstOrDefaultAsync(x =>
+                    x.UserId == original.UserId && x.AccountType == original.AccountType
+                    && x.UsagePeriodStart <= original.StartDate && x.UsagePeriodEnd >= original.EndDate);
             if (originalBalance != null)
             {
                 var updated = await _db.HolidayBalances
@@ -774,11 +779,14 @@ public class HolidayService : IHolidayService
         }
         else
         {
-            var balance = await _db.HolidayBalances.FirstOrDefaultAsync(x =>
-                x.UserId == request.UserId && x.AccountType == request.AccountType
-                && (request.RequestType == LeaveRequestType.Transfer
-                    ? x.UsagePeriodEnd == request.StartDate
-                    : x.UsagePeriodStart <= request.StartDate && x.UsagePeriodEnd >= request.EndDate));
+            // Deduct from the period the employee selected (old requests have no id: match by dates).
+            var balance = request.HolidayBalanceId != null
+                ? await _db.HolidayBalances.FirstOrDefaultAsync(x => x.Id == request.HolidayBalanceId)
+                : await _db.HolidayBalances.FirstOrDefaultAsync(x =>
+                    x.UserId == request.UserId && x.AccountType == request.AccountType
+                    && (request.RequestType == LeaveRequestType.Transfer
+                        ? x.UsagePeriodEnd == request.StartDate
+                        : x.UsagePeriodStart <= request.StartDate && x.UsagePeriodEnd >= request.EndDate));
             if (balance == null)
                 throw new InvalidOperationException("No matching holiday balance.");
 

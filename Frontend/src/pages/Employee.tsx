@@ -217,8 +217,11 @@ function Employee() {
                             {future.error && <span className="employee-error" role="alert">{future.error}</span>}
                             {future.balances && <span className="employee-muted" role="status">
                                 {future.balances.map(balance => {
-                                    const date = accounts.find(account => account.id === balance.id)?.eligibleDate;
-                                    return `${balance.name}${date ? ` (${date})` : ""}: ${balance.remainingHours.toFixed(2)} hours left`;
+                                    const hours = balance.remainingHours.toFixed(2);
+                                    // Earned hours that cannot be used yet on the chosen date
+                                    if (!balance.isUsable) return `${balance.name}: ${hours} hours, usable from ${balance.usableFrom}`;
+                                    // usableFrom also covers projected periods, which are not in accounts
+                                    return `${balance.name} (${balance.usableFrom}): ${hours} hours left`;
                                 }).join(" · ") || "No holiday accounts available."}
                             </span>}
                         </div>
