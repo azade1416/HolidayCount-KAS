@@ -76,7 +76,7 @@ public class LeaveRequestsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/approve")]
-    [Authorize(Roles = "accountant,admin")]
+    [Authorize(Roles = "accountant")] // only the accountant reviews requests
     public async Task<IActionResult> Approve(Guid id)
     {
         var reviewer = await _tokens.ValidateAndGetUserAsync(User);
@@ -96,7 +96,7 @@ public class LeaveRequestsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/reject")]
-    [Authorize(Roles = "accountant,admin")]
+    [Authorize(Roles = "accountant")]
     public async Task<IActionResult> Reject(Guid id, [FromBody] RejectLeaveRequestDto? dto)
     {
         var reviewer = await _tokens.ValidateAndGetUserAsync(User);

@@ -101,21 +101,32 @@ public class HolidayAccountsController : ControllerBase
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         await _holidays.EnsureAccrualsAsync(current.Id, today);
-        // Expired periods can no longer be used on that date, so they are not listed.
-        var accounts = await _db.HolidayBalances
-            .Where(x => x.UserId == current.Id && x.UsagePeriodEnd >= date)
-            .ToListAsync();
+        var saved = await _db.HolidayBalances.Where(x => x.UserId == current.Id).ToListAsync();
+        // Periods that start before the date but do not exist yet are simulated in memory, never saved.
+        var accounts = new List<HolidayBalance>(saved);
+        foreach (var type in new[] { HolidayAccountType.Weeks1To5, HolidayAccountType.Week6 })
+        {
+            var period = HolidayBalancePeriods.ForDate(current.Id, type, today);
+            while (period.EarningPeriodStart <= date)
+            {
+                if (!saved.Any(x => x.AccountType == type && x.EarningYear == period.EarningYear))
+                    accounts.Add(period);
+                period = HolidayBalancePeriods.ForDate(current.Id, type, period.EarningPeriodEnd.AddDays(1));
+            }
+        }
         var approved = await _db.LeaveRequests.Where(x =>
             x.UserId == current.Id
             && x.Status == LeaveRequestStatus.Approved
             && x.RequestType == LeaveRequestType.Holiday).ToListAsync();
 
         var result = new List<object>();
-        foreach (var account in accounts)
+        // Expired periods can no longer be used on that date, so they are not listed.
+        foreach (var account in accounts.Where(x => x.UsagePeriodEnd >= date).OrderBy(x => x.UsagePeriodStart))
         {
             var projectedEarned = await _holidays.ProjectAccruedHoursAsync(current.Id, account, date);
             decimal usedByDate = 0;
-            foreach (var request in approved.Where(x => x.AccountType == account.AccountType
+            // Each approved holiday is subtracted only from the balance it belongs to.
+            foreach (var request in approved.Where(x => HolidayBalancePeriods.OwnerId(x, saved) == account.Id
                 && x.StartDate <= date && x.EndDate >= account.UsagePeriodStart))
             {
                 var start = request.StartDate < account.UsagePeriodStart ? account.UsagePeriodStart : request.StartDate;
@@ -131,7 +142,9 @@ public class HolidayAccountsController : ControllerBase
                 name = account.AccountType == HolidayAccountType.Weeks1To5 ? "Weeks 1–5" : "Week 6",
                 accruedHours = Math.Round(projectedEarned, 2),
                 usedHours = Math.Round(usedByDate, 2),
-                remainingHours = Math.Round(projectedEarned - usedByDate - account.TransferredHours, 2)
+                remainingHours = Math.Round(projectedEarned - usedByDate - account.TransferredHours, 2),
+                usableFrom = account.UsagePeriodStart,
+                isUsable = account.UsagePeriodStart <= date
             });
         }
         return Ok(result);

@@ -39,4 +39,15 @@ public static class HolidayBalancePeriods
             UsagePeriodEnd = usageEnd
         };
     }
+
+    // The balance a request belongs to. Old requests have no id: the oldest matching balance,
+    // so each request is counted in one balance only.
+    public static Guid? OwnerId(LeaveRequest request, IEnumerable<HolidayBalance> balances)
+        => request.HolidayBalanceId ?? balances
+            .Where(x => x.AccountType == request.AccountType
+                && x.UsagePeriodStart <= request.StartDate
+                && x.UsagePeriodEnd >= request.EndDate)
+            .OrderBy(x => x.UsagePeriodStart)
+            .Select(x => (Guid?)x.Id)
+            .FirstOrDefault();
 }
