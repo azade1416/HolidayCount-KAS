@@ -101,7 +101,10 @@ public class HolidayAccountsController : ControllerBase
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         await _holidays.EnsureAccrualsAsync(current.Id, today);
-        var accounts = await _db.HolidayBalances.Where(x => x.UserId == current.Id).ToListAsync();
+        // Expired periods can no longer be used on that date, so they are not listed.
+        var accounts = await _db.HolidayBalances
+            .Where(x => x.UserId == current.Id && x.UsagePeriodEnd >= date)
+            .ToListAsync();
         var approved = await _db.LeaveRequests.Where(x =>
             x.UserId == current.Id
             && x.Status == LeaveRequestStatus.Approved

@@ -412,11 +412,13 @@ public class AuthController : ControllerBase
 
             if (difference != 0 && request.Status == LeaveRequestStatus.Approved)
             {
-                var account = await _context.HolidayBalances.FirstOrDefaultAsync(x =>
-                    x.UserId == user.Id
-                    && x.AccountType == request.AccountType
-                    && x.UsagePeriodStart <= request.StartDate
-                    && x.UsagePeriodEnd >= request.EndDate);
+                var account = request.HolidayBalanceId != null
+                    ? await _context.HolidayBalances.FirstOrDefaultAsync(x => x.Id == request.HolidayBalanceId)
+                    : await _context.HolidayBalances.FirstOrDefaultAsync(x =>
+                        x.UserId == user.Id
+                        && x.AccountType == request.AccountType
+                        && x.UsagePeriodStart <= request.StartDate
+                        && x.UsagePeriodEnd >= request.EndDate);
                 if (account == null)
                     throw new InvalidOperationException(
                         $"No holiday account exists for approved request {request.Id}.");

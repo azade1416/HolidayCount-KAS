@@ -12,6 +12,9 @@ public class LeaveRequest
     public Guid UserId { get; set; }
     [Column("AccountType")]
     public HolidayAccountType AccountType { get; set; }
+    // The balance (earning period) the employee selected; null only for requests created before this column.
+    [Column("HolidayBalanceId")]
+    public Guid? HolidayBalanceId { get; set; }
     [Column("RequestType")]
     public LeaveRequestType RequestType { get; set; } = LeaveRequestType.Holiday;
     [Column("OriginalRequestId")]
