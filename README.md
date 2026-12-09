@@ -68,20 +68,20 @@ We used both TDD and test-last (TL). For security we used TDD: we first wrote te
 
 ## GitHub Project board (Halfway and at the end)
 
-![GitHub Project board.png](docs/images/project-board-halfway.png)
+![GitHub Project board.png](docs/images/kanban_inprogress.png)
 
 
-![GitHub Project board 2.png](docs/images/project-board-final.png)
+![GitHub Project board 2.png](docs/images/kanban_final.png)
 
 ## Sustainability – Lighthouse Before and After
 
 Before: SEO was 82. The site had no real robots.txt file, the page had no description for search engines, and the browser could not save the JavaScript and CSS files for the next visit.
 
-![before.png](docs/images/lighthouse-before.png)
+![before.png](docs/images/lighthouse-november.png)
 
 After: SEO is 100, and the page fills in faster (Speed Index from 2.3 s to 0.9 s). We added a robots.txt file and a page description, compressed the files, and let the browser keep the JavaScript and CSS files for a year. This way each visit downloads less data.
 
-![after.png](docs/images/lighthouse-after.png)
+![after.png](docs/images/lighthouse-december.png)
 
 ## Further Work
 
