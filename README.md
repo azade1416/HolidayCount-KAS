@@ -67,7 +67,7 @@ We used both TDD and test-last (TL). For security we used TDD: we first wrote te
 
 •	GitHub Actions runs the backend tests, the E2E tests and the frontend build on every push and every pull request to main.
 
-## GitHub Project board (Halfway and at the end)
+## GitHub Kanban Board (Halfway and at the end)
 
 ![GitHub Project board.png](docs/images/kanban_inprogress.png)
 
