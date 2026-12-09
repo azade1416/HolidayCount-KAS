@@ -43,9 +43,10 @@ The three dashboards are implemented and connected to the API. The app supports 
 
 ### Known bugs:
 
-•	If the Accountant dashboard fails to load requests, it can show “No pending requests” without showing an error.
+- If requests fail to load, the Accountant dashboard can show “No pending requests” without an error.
 
-•	If a holiday or cancellation request is saved but the dashboard fails to refresh, the Employee dashboard can show an error even though the request was submitted.
+
+- If the Employee dashboard fails to refresh after saving a holiday or cancellation request, it can show an error even though the request was submitted.
 
 ## Deployed System
 
