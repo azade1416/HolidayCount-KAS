@@ -9,7 +9,7 @@
 
 ## Security policies for who can access what (authorization)
 
-Users sign in with their email and password. The frontend gives each user access to the dashboard for their role. If a user is not logged in, they can only see the login page.
+Users sign in with their email and password. The frontend directs each user to the dashboard for their role. The API validates the JWT on protected endpoints and checks the user’s role where required.
 
 Employee
 
@@ -78,7 +78,7 @@ We used both TDD and test-last (TL). For security we used TDD: we first wrote te
 
 Before: SEO was 82. The site had no real robots.txt file, the page had no description for search engines, and the browser could not save the JavaScript and CSS files for the next visit.
 
-![before.png](docs/images/lighthouse-november.png)
+![before.png](docs/images/Lighthouse-before.png)
 
 After: SEO is 100, and the page fills in faster (Speed Index from 2.3 s to 0.9 s). We added a robots.txt file and a page description, compressed the files, and let the browser keep the JavaScript and CSS files for a year. This way each visit downloads less data.
 
