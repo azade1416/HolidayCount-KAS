@@ -1,3 +1,5 @@
+# HolidayCount
+HolidayCount is a web app where employees book holidays and the accountant approves them. The app counts the holiday hours each employee earns and uses, following the company's holiday rules. The client is built with React and TypeScript. The API is built with ASP.NET Core (.NET) and uses a PostgreSQL database.
 
 ## Team Responsibilities
 
@@ -57,7 +59,7 @@ Both apps run on Fly.io, and the database is PostgreSQL on Neon. We give the log
 
 ## Testing Strategy
 
-We used both TDD and test-last (TL). For security we used TDD: we first wrote tests that failed, for example “a user with the wrong role gets 403”, CORS, and “the client cannot choose the hours”, and then we wrote the code that made them pass. For the holiday logic, the unit tests and the E2E tests we used TL: we wrote the tests after the feature worked, so we would notice if it breaks later.
+We used both TDD and test-last (TL). For security we used TDD: we first wrote tests that failed, for example "a user with the wrong role gets 403", CORS, and "the client cannot choose the hours", and then we wrote the code that made them pass. We used test-last for some holiday features and for the E2E tests. For some later holiday fixes, we wrote a failing test before fixing the bug.
 
 •	Unit tests (xUnit): holiday rules and accrual calculation, JWT key and token, password hashing.
 
